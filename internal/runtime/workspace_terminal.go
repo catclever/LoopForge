@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -180,7 +181,15 @@ func (p *TerminalPool) handle(scope string, req domain.WorkspaceTerminalRequest,
 				}
 			}
 		}()
-		go func() { cmd.Wait(); s.mu.Lock(); s.exited = true; s.mu.Unlock(); s.stop() }()
+		go func() {
+			if err := cmd.Wait(); err != nil {
+				log.Printf("workspace terminal %s exited: %v", id, err)
+			}
+			s.mu.Lock()
+			s.exited = true
+			s.mu.Unlock()
+			s.stop()
+		}()
 		return TerminalResult{ID: id}, nil
 	}
 	s := p.sessions[req.ID]
