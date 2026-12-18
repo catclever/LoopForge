@@ -39,10 +39,6 @@ services:
         condition: service_healthy
   platform:
     profiles: [platform]
-    # AgentFlow launches Git/CLI helpers which may outlive an intermediate
-    # parent. Let Docker's init process reap children reparented in this
-    # container instead of making the platform binary PID 1.
-    init: true
     # Workspace ownership includes the host name, even when the data volume survives a recreate.
     hostname: ${LOOPFORGE_WORKSPACE_HOSTNAME:-loopforge-platform}
     # Published release stack: never builds. Bump the pinned tag (here and in
