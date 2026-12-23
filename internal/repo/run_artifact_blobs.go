@@ -21,6 +21,8 @@ type runArtifactBlobRow struct {
 	ID     string `gorm:"primaryKey;size:64"`
 	Size   int64
 	Digest string `gorm:"size:64"`
+	StorageObjectID string `gorm:"column:storage_object_id;size:64;index"`
+	StorageGeneration int64 `gorm:"not null;default:0"`
 }
 
 func (runArtifactBlobRow) TableName() string { return "run_artifact_blobs" }
@@ -35,6 +37,9 @@ type runArtifactBlobChunk struct {
 func (runArtifactBlobChunk) TableName() string { return "run_artifact_blob_chunks" }
 
 func (r *RunsRepo) SaveArtifactBlob(ctx context.Context, runID, id string, source io.Reader) (domain.ArtifactBlob, error) {
+	if r.checkpointDir != "" {
+		return r.saveArtifactFile(ctx, runID, id, source)
+	}
 	var blob domain.ArtifactBlob
 	err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -106,6 +111,12 @@ func (r *RunsRepo) OpenArtifactBlob(ctx context.Context, runID, id string) (doma
 	blob, err := r.ArtifactBlob(ctx, runID, id)
 	if err != nil {
 		return blob, nil, err
+	}
+	var row runArtifactBlobRow
+	_ = r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row)
+	if row.StorageObjectID != "" {
+		body, err := r.openArtifactFile(row)
+		return blob, body, err
 	}
 	rows, err := r.DB.WithContext(ctx).Model(&runArtifactBlobChunk{}).Select("data").
 		Where("run_id = ? AND blob_id = ?", runID, id).Order("sequence").Rows()

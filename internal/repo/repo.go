@@ -145,6 +145,7 @@ type AssistantRepo struct {
 // run leases and workflow metrics.
 type RunsRepo struct {
 	*deps
+	checkpointDir string
 	assistant     *AssistantRepo
 	issues        *IssuesRepo
 	catalog       *CatalogRepo
@@ -281,6 +282,12 @@ func Open(dsn string) (*Store, error) {
 		}
 	}
 	s := newStore(db)
+	if dir := strings.TrimSpace(os.Getenv("AGENTFLOW_WORKSPACE_CHECKPOINT_DIR")); dir != "" {
+		if err := s.RunsRepo.ConfigureWorkspaceCheckpointDirectory(dir, os.Getenv("AGENTFLOW_WORKSPACE_ROOT")); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("configure workspace checkpoint directory: %w", err)
+		}
+	}
 	// Incremental DDL only (missing columns/tables/indexes) via gorm's
 	// migrator. Schema baselines, data migrations and seed data are NOT run
 	// from code: they are plain SQL scripts under migrations/, applied
