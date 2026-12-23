@@ -17,6 +17,8 @@ import (
 )
 
 type WorkspaceCheckpoint struct {
+	StorageObjectID string `gorm:"size:64;index" json:"-"`
+	StorageGeneration int64 `gorm:"not null;default:0" json:"-"`
 	ArchiveID      string     `gorm:"size:64" json:"-"`
 	ArchiveBytes   int64      `json:"-"`
 	ArchiveChunks  int        `json:"-"`
