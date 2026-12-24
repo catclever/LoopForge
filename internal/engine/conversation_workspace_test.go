@@ -60,7 +60,7 @@ func TestConversationWorkspaceReusesCheckpointDuringPreviewHold(t *testing.T) {
 		sweep(now.Add(elapsed))
 	}
 	after, _ := e.repo.WorkspaceCheckpoint(id)
-	if after.SavedAt == nil || !before.SavedAt.Equal(*after.SavedAt) || before.SHA256 != after.SHA256 || before.ArchiveID != after.ArchiveID {
+	if after.SavedAt == nil || !before.SavedAt.Equal(*after.SavedAt) || before.SHA256 != after.SHA256 || before.StorageObjectID != after.StorageObjectID {
 		t.Fatalf("preview hold replaced the checkpoint: before %+v, after %+v", before, after)
 	}
 	file := filepath.Join(e.RunWorkspace(id), "README.md")

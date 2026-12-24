@@ -120,7 +120,7 @@ func TestConversationWorkspaceChunkedWorkerTransportRoundTrip(t *testing.T) {
 	controller.reconcileTerminalWorkspaceCleanup()
 	run, _ := worker.repo.RunState(id)
 	meta, _ := worker.repo.WorkspaceCheckpoint(id)
-	if run.WorkspaceCleanedAt.IsZero() || meta.ArchiveID == "" || meta.ArchiveBytes <= 16<<20 {
+	if run.WorkspaceCleanedAt.IsZero() || meta.StorageObjectID == "" || meta.ArchiveBytes <= 16<<20 {
 		t.Fatalf("large archive not persisted/reclaimed: %+v", meta)
 	}
 	if _, err := os.Stat(worker.RunWorkspace(id)); !os.IsNotExist(err) {

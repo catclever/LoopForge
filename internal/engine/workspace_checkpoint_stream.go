@@ -36,15 +36,9 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 			}
 		}
 	}
-	var exported *domain.RunnerWorkspaceResponse
-	if token != "" && run.ExecutionContext.ExecutionMode == domain.ExecutionModeRunner && run.ExecutionContext.ExecutionRunnerID != "" {
-		var err error
-		exported, err = e.offerRunnerCheckpoint(ctx, run, token, previous)
-		if err != nil || exported == nil {
-			return err
-		}
-	}
-	file, err := os.CreateTemp("", "agentflow-checkpoint-save-")
+	// File-write deployments request a streamed export, not a new Runner-local
+	// receipt. Existing Runner-local manifests remain readable via restore.
+	file, err := e.repo.CreateWorkspaceCheckpointTempFile()
 	if err != nil {
 		return err
 	}
@@ -62,11 +56,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	}
 	runner := e.defaultExecutionRunner(run) != ""
 	if runner || e.foreignWorkspaceBind(run) {
-		if exported != nil {
-			err = e.receiveConversationCheckpoint(ctx, run, destination, *exported)
-		} else {
-			err = e.downloadConversationCheckpoint(ctx, run, destination)
-		}
+		err = e.downloadConversationCheckpoint(ctx, run, destination)
 		if err != nil {
 			if previous != nil && !runner && errors.Is(err, os.ErrNotExist) && e.workerWorkspaceMissing(ctx, run, token) {
 				return e.reuseWorkspaceCheckpoint(ctx, run.ID, token, previous)
@@ -121,7 +111,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	// Identical exports still count as new saves. Verify all stored chunks
 	// first, and repair a missing/corrupt archive via normal publication.
 	// A disabled or older Runner must migrate even identical local bytes
-	// back to SQL before the machine can be retired.
+	// to platform file storage before the machine can be retired.
 	if !published.RunnerLocal() && published.ArchiveID != "" && published.LeaseToken == token && published.SavedAt != nil &&
 		hex.EncodeToString(digest.Sum(nil)) == published.SHA256 && e.verifyStoredCheckpoint(ctx, run.ID) == nil {
 		if err := ctx.Err(); err != nil {
@@ -132,10 +122,10 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-if token == "" { return repo.ErrWorkspaceInUse }
- if e.repo.WorkspaceCheckpointStorageConfigured() { return e.repo.PublishWorkspaceCheckpointFile(ctx, run.ID, token, file)
+	if token == "" {
+		return repo.ErrWorkspaceInUse
 	}
-	return e.repo.SaveWorkspaceCheckpointStream(run.ID, token, time.Now().UTC(), workspaceCheckpointContextReader{ctx, file})
+	return e.repo.PublishWorkspaceCheckpointFile(ctx, run.ID, token, file)
 }
 
 func (e *Engine) reuseWorkspaceCheckpoint(ctx context.Context, runID, token string, previous *repo.WorkspaceCheckpoint) error {
@@ -408,6 +398,11 @@ func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.R
 		if ack.ID != manifest.ID || ack.Offset != offset {
 			return fmt.Errorf("invalid checkpoint upload acknowledgement")
 		}
+	}
+	// ReadFull may suppress an error returned together with the final requested
+	// bytes. Force the stored reader's EOF/hash result before committing restore.
+	if _, err := io.Copy(io.Discard, sourceReader); err != nil {
+		return err
 	}
 	_, err = e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointCommit, &domain.WorkspaceCheckpointTransfer{ID: manifest.ID})
 	return err
