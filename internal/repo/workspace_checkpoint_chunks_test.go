@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -29,7 +30,7 @@ func checkpointChunkTest(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	meta, _ := s.WorkspaceCheckpoint(run.ID)
-	if meta.ArchiveID == "" || meta.ArchiveBytes != int64(len(data)) || meta.ArchiveChunks < 5 {
+	if meta.StorageObjectID == "" || meta.ArchiveBytes != int64(len(data)) || meta.ArchiveChunks != 0 {
 		t.Fatalf("manifest %+v", meta)
 	}
 	var largeRows int64
@@ -52,7 +53,7 @@ func checkpointChunkTest(t *testing.T, s *Store) {
 		t.Fatal("partial save succeeded")
 	}
 	current, _ := s.WorkspaceCheckpoint(run.ID)
-	if current.ArchiveID != meta.ArchiveID {
+	if current.StorageObjectID != meta.StorageObjectID {
 		t.Fatal("failed save replaced previous manifest")
 	}
 	actual, err = read()
@@ -62,7 +63,7 @@ func checkpointChunkTest(t *testing.T, s *Store) {
 	if err = s.SaveWorkspaceCheckpointStream(run.ID, "stale-token", now, bytes.NewReader(data)); !errors.Is(err, ErrWorkspaceInUse) {
 		t.Fatal("stale writer committed", err)
 	}
-	if err = s.DB.Model(&workspaceCheckpointChunk{}).Where("run_id = ? AND sequence = ?", run.ID, 1).Update("data", bytes.Repeat([]byte("x"), workspaceCheckpointChunkBytes)).Error; err != nil {
+	if err = os.WriteFile(filepath.Join(s.checkpointDir, meta.StorageObjectID+workspaceCheckpointFileSuffix), bytes.Repeat([]byte("x"), len(data)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = read(); err == nil {
@@ -73,7 +74,7 @@ func checkpointChunkTest(t *testing.T, s *Store) {
 	}
 	var count int64
 	s.DB.Model(&workspaceCheckpointChunk{}).Where("run_id = ?", run.ID).Count(&count)
-	if count != int64(meta.ArchiveChunks) {
+	if count != 0 {
 		t.Fatal("staging or obsolete chunks leaked", count)
 	}
 	if err = s.FinishWorkspaceUse(run.ID, token, now, nil, ""); err != nil {
@@ -108,7 +109,7 @@ func TestWorkspaceCheckpointChunksAtomicRoundTrip(t *testing.T) {
 	checkpointChunkTest(t, s)
 }
 
-func TestWorkspaceCheckpointSmallStreamReplacesInlineArchive(t *testing.T) {
+func TestWorkspaceCheckpointSmallStreamPreservesInlineArchive(t *testing.T) {
 	s, err := OpenTest()
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +125,7 @@ func TestWorkspaceCheckpointSmallStreamReplacesInlineArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := []byte("legacy inline archive")
-	if err := s.SaveWorkspaceCheckpoint(run.ID, token, now, legacy); err != nil {
+	if err := seedLegacyCheckpoint(s, run.ID, legacy, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.WorkspaceCheckpointArchive(run.ID); err != nil || !bytes.Equal(got, legacy) {
@@ -138,8 +139,8 @@ func TestWorkspaceCheckpointSmallStreamReplacesInlineArchive(t *testing.T) {
 	if err := s.DB.Where("run_id = ?", run.ID).Take(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.ArchiveID == "" || row.ArchiveChunks != 1 || len(row.Archive) != 0 {
-		t.Fatalf("small stream did not replace the inline payload: %+v", row)
+	if row.StorageObjectID == "" || row.ArchiveChunks != 0 || !bytes.Equal(row.Archive, legacy) {
+		t.Fatalf("small stream did not preserve the legacy payload: %+v", row)
 	}
 	if got, err := s.WorkspaceCheckpointArchive(run.ID); err != nil || !bytes.Equal(got, next) {
 		t.Fatalf("small chunked archive did not round trip: %q, %v", got, err)

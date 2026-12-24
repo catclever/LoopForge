@@ -3,6 +3,8 @@ package repo
 import (
 	"agentflow/internal/domain"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -283,7 +285,7 @@ func TestWorkspaceCheckpointDetectsCorruptArchiveAndPreservesLastGoodSave(t *tes
 	if meta.Error == "" {
 		t.Fatal("save failure lost")
 	}
-	if err = s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", r.ID).Update("archive", []byte("tampered")).Error; err != nil {
+	if err = os.WriteFile(filepath.Join(s.checkpointDir, meta.StorageObjectID+workspaceCheckpointFileSuffix), []byte("tampered"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.WorkspaceCheckpointArchive(r.ID); err == nil {

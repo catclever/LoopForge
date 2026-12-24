@@ -18,6 +18,9 @@ func TestArtifactBlobInterruptedUploadRestartsCleanly(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 	const runID = "upload-run"
+	if err := store.PutRun(domain.Run{ID: runID, Status: "succeeded", Nodes: map[string]*domain.NodeRun{}}); err != nil {
+		t.Fatal(err)
+	}
 	id := domain.RunnerOutputBlobID("task", "plan.md")
 	content := strings.Repeat("a", artifactBlobChunkBytes) + "\x00\xff"
 	interrupted := io.MultiReader(strings.NewReader(content), interruptedArtifactBody{})

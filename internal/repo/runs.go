@@ -1333,10 +1333,10 @@ func (r *RunsRepo) persistRun(tx *gorm.DB, run domain.Run, current runRow) error
 			return err
 		}
 	}
-	return writeRunArtifacts(tx, run)
+	return r.writeRunArtifacts(tx, run)
 }
 
-func writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
+func (r *RunsRepo) writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
 	if len(run.Artifacts) == 0 {
 		return nil
 	}
@@ -1353,7 +1353,7 @@ func writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
 		if stored[id] {
 			continue
 		}
-		if err := writeRunArtifact(tx, run.ID, id, art); err != nil {
+		if err := r.writeRunArtifact(tx, run.ID, id, art); err != nil {
 			return err
 		}
 		stored[id] = true
@@ -1361,7 +1361,7 @@ func writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
 	return nil
 }
 
-func writeRunArtifact(tx *gorm.DB, runID, id string, art domain.Artifact) error {
+func (r *RunsRepo) writeRunArtifact(tx *gorm.DB, runID, id string, art domain.Artifact) error {
 	values := map[string]any{
 		"id": id, "run_id": runID, "node_id": clipUTF8Column(art.NodeID, 64), "attempt": art.Attempt,
 		"name": clipUTF8Column(art.Name, 128), "path": clipUTF8Column(art.Path, 512), "media_type": clipUTF8Column(art.MediaType, 128),
@@ -1384,7 +1384,7 @@ func writeRunArtifact(tx *gorm.DB, runID, id string, art domain.Artifact) error 
 		// The failed statement leaves the transaction usable for chunk storage.
 		values["content"] = ""
 	}
-	blob, err := saveArtifactBlob(tx, runID, id, strings.NewReader(art.Content))
+	blob, err := r.saveArtifactBlob(tx, runID, id, strings.NewReader(art.Content))
 	if err != nil {
 		return fmt.Errorf("save artifact %s: %w", art.Name, err)
 	}

@@ -1,8 +1,9 @@
 package repo
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,23 +18,23 @@ import (
 )
 
 type WorkspaceCheckpoint struct {
-	StorageObjectID string `gorm:"size:64;index" json:"-"`
-	StorageGeneration int64 `gorm:"not null;default:0" json:"-"`
-	ArchiveID      string     `gorm:"size:64" json:"-"`
-	ArchiveBytes   int64      `json:"-"`
-	ArchiveChunks  int        `json:"-"`
-	SaveFailures   int        `json:"-"`
-	SaveRetryAt    *time.Time `json:"nextSaveAttemptAt,omitempty"`
-	RunID          string     `gorm:"primaryKey;size:64" json:"-"`
-	Archive        []byte     `gorm:"type:mediumblob" json:"-"`
-	SHA256         string     `gorm:"size:64" json:"-"`
-	LastUsedAt     time.Time  `json:"lastUsedAt"`
-	SavedAt        *time.Time `json:"savedAt,omitempty"`
-	FollowUp       bool       `json:"followUp"`
-	Error          string     `gorm:"type:text" json:"error,omitempty"`
-	LeaseHandoffID string     `gorm:"size:64" json:"-"`
-	LeaseToken     string     `gorm:"size:64" json:"-"`
-	LeaseUntil     *time.Time `json:"-"`
+	StorageObjectID   string     `gorm:"size:64;index;default:null" json:"-"`
+	StorageGeneration int64      `gorm:"not null;default:0" json:"-"`
+	ArchiveID         string     `gorm:"size:64" json:"-"`
+	ArchiveBytes      int64      `json:"-"`
+	ArchiveChunks     int        `json:"-"`
+	SaveFailures      int        `json:"-"`
+	SaveRetryAt       *time.Time `json:"nextSaveAttemptAt,omitempty"`
+	RunID             string     `gorm:"primaryKey;size:64" json:"-"`
+	Archive           []byte     `gorm:"type:mediumblob" json:"-"`
+	SHA256            string     `gorm:"size:64" json:"-"`
+	LastUsedAt        time.Time  `json:"lastUsedAt"`
+	SavedAt           *time.Time `json:"savedAt,omitempty"`
+	FollowUp          bool       `json:"followUp"`
+	Error             string     `gorm:"type:text" json:"error,omitempty"`
+	LeaseHandoffID    string     `gorm:"size:64" json:"-"`
+	LeaseToken        string     `gorm:"size:64" json:"-"`
+	LeaseUntil        *time.Time `json:"-"`
 	// LeaseRenewedAt is when the lease was last taken or renewed, on the
 	// database clock on MySQL (see leaseRenewalClock). LeaseUntil is written
 	// by the holder's own clock, so it cannot tell another replica how long
@@ -232,6 +233,11 @@ func (r *RunsRepo) FinishWorkspaceCheckpointSave(runID, token string, idleSince,
 	return r.finishWorkspaceUse(runID, token, idleSince, attemptedAt, nil, saveError)
 }
 func (r *RunsRepo) finishWorkspaceUse(runID, token string, now, attemptedAt time.Time, archive []byte, saveError string) error {
+	if archive != nil {
+		if err := r.SaveWorkspaceCheckpoint(runID, token, now, archive); err != nil {
+			return err
+		}
+	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
 		if _, err := r.takeRunForUpdate(tx, runID); err != nil {
 			return err
@@ -247,12 +253,7 @@ func (r *RunsRepo) finishWorkspaceUse(runID, token string, now, attemptedAt time
 			now = item.LastUsedAt
 		}
 		values := map[string]any{"lease_token": "", "lease_until": nil, "lease_handoff_id": "", "last_used_at": now}
-		if archive != nil {
-			sum := sha256.Sum256(archive)
-			values["archive"], values["archive_id"], values["archive_bytes"], values["archive_chunks"] = archive, "", len(archive), 0
-			values["sha256"], values["saved_at"] = hex.EncodeToString(sum[:]), now
-			values["error"], values["save_failures"], values["save_retry_at"] = "", 0, nil
-		} else if saveError != "" {
+		if saveError != "" {
 			failures := min(item.SaveFailures+1, 12)
 			delay := min(5*time.Minute*time.Duration(1<<uint(failures-1)), 6*time.Hour)
 			next := attemptedAt.Add(delay)
@@ -264,9 +265,6 @@ func (r *RunsRepo) finishWorkspaceUse(runID, token string, now, attemptedAt time
 		}
 		if result.RowsAffected != 1 {
 			return ErrWorkspaceInUse
-		}
-		if archive != nil {
-			return tx.Where("run_id = ?", runID).Delete(&workspaceCheckpointChunk{}).Error
 		}
 		return nil
 	})
@@ -412,20 +410,7 @@ func (r *RunsRepo) SaveWorkspaceCheckpoint(runID, token string, now time.Time, a
 	if len(archive) == 0 || len(archive) > workspaceCheckpointInlineBytes {
 		return fmt.Errorf("invalid inline workspace checkpoint size")
 	}
-	sum := sha256.Sum256(archive)
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := r.takeRunForUpdate(tx, runID); err != nil {
-			return err
-		}
-		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Updates(map[string]any{"archive": archive, "archive_id": "", "archive_bytes": len(archive), "archive_chunks": 0, "sha256": hex.EncodeToString(sum[:]), "saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrWorkspaceInUse
-		}
-		return tx.Where("run_id = ?", runID).Delete(&workspaceCheckpointChunk{}).Error
-	})
+	return r.saveWorkspaceCheckpointFile(context.Background(), runID, token, now, bytes.NewReader(archive))
 }
 
 // MarkWorkspaceFollowUp validates the lease by a read, never by RowsAffected:

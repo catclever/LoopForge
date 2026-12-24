@@ -1,8 +1,10 @@
 package repo
 
+// File publication follows Tencent/LoopForge PR #1817, narrowed to immutable
+// writes and legacy SQL reads. No migration, retirement or garbage collection.
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,9 +13,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"agentflow/internal/domain"
 	"gorm.io/gorm"
 )
 
@@ -21,48 +23,31 @@ const (
 	workspaceCheckpointFilePrefix = "file-"
 	workspaceCheckpointFileSuffix = ".tar.gz"
 	workspaceCheckpointTempPrefix = "agentflow-checkpoint-save-"
-	// A capture may still be running when its lease lapses. Publishing covers
-	// the archive, not the capture, so the holder extends the lapsed lease by
-	// this long first, the same way a heartbeat would.
-	workspaceCheckpointFileLeaseExtension = 30 * time.Second
 )
 
-// ConfigureWorkspaceCheckpointDirectory is called before the server starts.
-// Every platform process using the database must share the same archive directory.
-func (r *RunsRepo) ConfigureWorkspaceCheckpointDirectory(dir, workspaceRoot string) error {
-	if dir = strings.TrimSpace(dir); dir == "" {
-		return nil
+func isStoredFileID(id, prefix string) bool {
+	if len(id) != len(prefix)+48 || id[:len(prefix)] != prefix {
+		return false
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	dir, err = filepath.EvalSymlinks(dir)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(workspaceRoot) != "" {
-		workspaceRoot, err = filepath.Abs(workspaceRoot)
-		if err != nil { return err }
-		workspaceRoot, err = filepath.EvalSymlinks(workspaceRoot)
-		if err != nil { return err }
-		rel, err := filepath.Rel(workspaceRoot, dir)
-		if err != nil { return err }
-		if rel == "." || rel == ".." || filepath.IsLocal(rel) {
-			return fmt.Errorf("checkpoint directory must be separate from the workspace root")
-		}
-	}
-	r.checkpointDir = dir
-	return nil
+	_, err := hex.DecodeString(id[len(prefix):])
+	return err == nil
 }
 
-// SaveCapturedWorkspaceCheckpoint writes directly to a temporary file beside
-// the final archive. Installations without a directory still use MySQL chunks.
+func (r *RunsRepo) CreateWorkspaceCheckpointTempFile() (*os.File, error) {
+	root, err := r.openStorageRoot()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	id, err := storageID(workspaceCheckpointTempPrefix)
+	if err != nil {
+		return nil, err
+	}
+	return root.OpenFile(id, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+}
+
 func (r *RunsRepo) SaveCapturedWorkspaceCheckpoint(ctx context.Context, runID, token string, capture func(*os.File) error) error {
-	file, err := os.CreateTemp(r.checkpointDir, workspaceCheckpointTempPrefix)
+	file, err := r.CreateWorkspaceCheckpointTempFile()
 	if err != nil {
 		return err
 	}
@@ -70,192 +55,202 @@ func (r *RunsRepo) SaveCapturedWorkspaceCheckpoint(ctx context.Context, runID, t
 	if err := capture(file); err != nil {
 		return err
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if r.checkpointDir == "" {
-		return r.SaveWorkspaceCheckpointStream(runID, token, time.Now().UTC(), checkpointFileContextReader{ctx, file})
-	}
-	return r.publishWorkspaceCheckpointFile(ctx, runID, token, file)
+	return r.PublishWorkspaceCheckpointFile(ctx, runID, token, file)
 }
 
-// CreateWorkspaceCheckpointTempFile reserves a staging file in the same
-// directory as the published archive, so publishing is an atomic rename.
-func (r *RunsRepo) CreateWorkspaceCheckpointTempFile() (*os.File, error) {
-	return os.CreateTemp(r.checkpointDir, workspaceCheckpointTempPrefix)
-}
-
-// PublishWorkspaceCheckpointFile publishes an already captured staging file
-// as the current checkpoint. Installations without a directory still use
-// MySQL chunks.
 func (r *RunsRepo) PublishWorkspaceCheckpointFile(ctx context.Context, runID, token string, file *os.File) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if r.checkpointDir == "" {
-		return r.SaveWorkspaceCheckpointStream(runID, token, time.Now().UTC(), checkpointFileContextReader{ctx, file})
-	}
-	return r.publishWorkspaceCheckpointFile(ctx, runID, token, file)
+	return r.saveWorkspaceCheckpointFile(ctx, runID, token, time.Now().UTC(), file)
 }
 
-func (r *RunsRepo) publishWorkspaceCheckpointFile(ctx context.Context, runID, token string, file *os.File) error {
-	info, err := file.Stat()
+// All public checkpoint writers converge here. The old inline and chunk bytes
+// are left untouched, even when a new manifest supersedes a legacy checkpoint.
+func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token string, savedAt time.Time, source io.Reader) error {
+	var before WorkspaceCheckpoint
+	if err := r.DB.WithContext(ctx).Omit("archive").Where("run_id = ?", runID).Take(&before).Error; err != nil {
+		return err
+	}
+	if before.LeaseToken != token || token == "" || before.LeaseUntil == nil || !before.LeaseUntil.After(time.Now().UTC()) {
+		return ErrWorkspaceInUse
+	}
+	object, err := r.stageStorageObject(ctx, "checkpoint", runID, source, workspaceCheckpointArchiveBytes, false)
 	if err != nil {
 		return err
 	}
-	if info.Size() <= 0 || info.Size() > workspaceCheckpointArchiveBytes {
-		return fmt.Errorf("invalid workspace checkpoint size: %d", info.Size())
-	}
-	checksum := sha256.New()
-	size, err := io.Copy(checksum, io.LimitReader(checkpointFileContextReader{ctx, file}, workspaceCheckpointArchiveBytes+1))
-	if err != nil {
-		return err
-	}
-	if size != info.Size() {
-		return fmt.Errorf("workspace checkpoint changed while hashing")
-	}
-	digest := hex.EncodeToString(checksum.Sum(nil))
-	previous, _ := r.WorkspaceCheckpoint(runID)
-	reuse := previous.ArchiveBytes == size && previous.SHA256 == digest && r.workspaceCheckpointFileIntact(ctx, previous)
-	archiveID := previous.ArchiveID
-	if !reuse {
-		raw := make([]byte, 24)
-		if _, err := rand.Read(raw); err != nil {
-			return err
-		}
-		archiveID = workspaceCheckpointFilePrefix + hex.EncodeToString(raw)
-		if err := file.Sync(); err != nil {
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-	}
-	return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := r.takeRunForUpdate(tx, runID); err != nil {
 			return err
 		}
-		publishNow := time.Now().UTC()
-		now := publishNow
 		var current WorkspaceCheckpoint
-		err := r.locking(tx).Omit("archive").Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, now).Take(&current).Error
-		// A capture can outlive its lease heartbeat. Publishing covers the
-		// archive, not the capture, so the holder extends its lapsed lease
-		// and keeps the publish, as HandleWorkspaceUse does. Once another
-		// holder takes over, the token no longer matches and the late
-		// publish receives ErrWorkspaceInUse. Every other lookup error still
-		// refuses the publish, so a transient failure cannot write a stale
-		// tree over the current checkpoint.
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			err = r.advanceExpiredWorkspaceLease(tx, runID, token, publishNow)
-			if err == nil {
-				err = r.locking(tx).Omit("archive").Where("run_id = ? AND lease_token = ?", runID, token).Take(&current).Error
-			}
+		if err := r.locking(tx).Omit("archive").Where("run_id = ?", runID).Take(&current).Error; err != nil {
+			return err
 		}
-		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && reuse && current.ArchiveID != archiveID {
+		if current.LeaseToken != token || current.LeaseUntil == nil || !current.LeaseUntil.After(time.Now().UTC()) || current.StorageGeneration != before.StorageGeneration {
 			return ErrWorkspaceInUse
 		}
-		if err != nil {
-			return err
-		}
-		if !reuse {
-			if err := r.installStoredFile(file.Name(), archiveID+workspaceCheckpointFileSuffix, now); err != nil {
+		// Preserve the legacy source metadata alongside the retained SQL bytes.
+		if current.StorageObjectID == "" && current.SavedAt != nil {
+			if err := tx.Model(&storageJobRow{}).Where("id = ?", object.ID).Updates(map[string]any{
+				"source_archive_id": current.ArchiveID, "source_sha256": current.SHA256,
+				"source_bytes": current.ArchiveBytes, "source_chunks": current.ArchiveChunks,
+			}).Error; err != nil {
 				return err
 			}
-			object := storageObjectRow{ID: archiveID, StoreID: "local", Kind: "checkpoint", FormatVersion: 1, Codec: "gzip", SHA256: digest, CompressedBytes: size, State: "live", CreatedAt: now, VerifiedAt: &now}
-			if err := tx.Where("id = ?", archiveID).FirstOrCreate(&object).Error; err != nil { return err }
 		}
-		retireChunks := current.ArchiveID != "" && !isWorkspaceCheckpointFileID(current.ArchiveID)
-		if err := tx.Model(&current).Updates(map[string]any{
-			"archive": nil, "archive_id": archiveID, "storage_object_id": archiveID, "storage_generation": current.StorageGeneration + 1, "archive_bytes": size, "archive_chunks": 0,
-			"sha256": digest, "saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil,
-		}).Error; err != nil {
+		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND storage_generation = ?", runID, token, before.StorageGeneration).Updates(map[string]any{
+			"storage_object_id": object.ID, "storage_generation": before.StorageGeneration + 1,
+			"archive_bytes": object.CompressedBytes, "archive_chunks": 0, "sha256": object.SHA256,
+			"saved_at": savedAt, "error": "", "save_failures": 0, "save_retry_at": nil,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrWorkspaceInUse
+		}
+		return publishStorageMetadata(tx, object.ID)
+	})
+	// A lost commit reply is ambiguous: do not remove the installed file or
+	// overwrite job state on error. The prior or newly committed manifest is safe.
+	return err
+}
+
+// stageStorageObject persists a prepared job before I/O, then installs and
+// independently verifies immutable bytes before any business reference exists.
+func (r *RunsRepo) stageStorageObject(ctx context.Context, kind, owner string, source io.Reader, limit int64, allowEmpty bool) (storageObjectRow, error) {
+	var object storageObjectRow
+	root, err := r.openStorageRoot()
+	if err != nil {
+		return object, err
+	}
+	defer root.Close()
+	prefix, suffix, codec := runArtifactFilePrefix, runArtifactFileSuffix, "raw"
+	if kind == "checkpoint" {
+		prefix, suffix, codec = workspaceCheckpointFilePrefix, workspaceCheckpointFileSuffix, "gzip"
+	}
+	id, err := storageID(prefix)
+	if err != nil {
+		return object, err
+	}
+	now := time.Now().UTC()
+	// Compound artifact keys may be 129 bytes (two 64-byte IDs and a colon).
+	// Preserve the existing additive metadata column width with an opaque key.
+	if len(owner) > 128 {
+		key := sha256.Sum256([]byte(owner))
+		owner = "owner-" + hex.EncodeToString(key[:])
+	}
+	job := storageJobRow{ID: id, Kind: "write", OwnerType: kind, OwnerID: owner, ObjectID: id, Phase: "staging", CreatedAt: now, UpdatedAt: now}
+	if err := r.DB.WithContext(ctx).Create(&job).Error; err != nil {
+		return object, err
+	}
+	name := id + ".part"
+	f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return object, err
+	}
+	defer func() { f.Close(); root.Remove(name) }()
+	sum := sha256.New()
+	size, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(checkpointFileContextReader{ctx, source}, limit+1))
+	if err != nil {
+		return object, err
+	}
+	if size > limit && kind == "artifact" {
+		return object, domain.ErrArtifactTooLarge
+	}
+	if size > limit || size == 0 && !allowEmpty {
+		return object, fmt.Errorf("external %s exceeds size limit or is empty", kind)
+	}
+	if err := f.Sync(); err != nil {
+		return object, err
+	}
+	if err := f.Close(); err != nil {
+		return object, err
+	}
+	// Reserve a never-used destination with O_EXCL, then rename our stage over
+	// our own reservation. Random IDs cannot overwrite an existing object.
+	final := id + suffix
+	reservation, err := root.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return object, err
+	}
+	if err := reservation.Close(); err != nil {
+		return object, err
+	}
+	if err := root.Rename(name, final); err != nil {
+		return object, err
+	}
+	if err := syncStorageDirectory(root); err != nil {
+		return object, err
+	}
+	digest := hex.EncodeToString(sum.Sum(nil))
+	reader, err := r.openStoredFile(final, size, digest)
+	if err != nil {
+		return object, err
+	}
+	_, verifyErr := io.Copy(io.Discard, checkpointFileContextReader{ctx, reader})
+	closeErr := reader.Close()
+	if err := errors.Join(verifyErr, closeErr); err != nil {
+		return object, err
+	}
+	object = storageObjectRow{ID: id, StoreID: r.checkpointStoreID, Kind: kind, FormatVersion: 1, Codec: codec, SHA256: digest, CompressedBytes: size, State: "prepared", CreatedAt: now, VerifiedAt: &now}
+	if kind == "artifact" {
+		object.LogicalBytes = size
+	}
+	if err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&object).Error; err != nil {
 			return err
 		}
-		if retireChunks {
-			return tx.Where("run_id = ?", runID).Delete(&workspaceCheckpointChunk{}).Error
-		}
-		return nil
-	})
+		return tx.Model(&storageJobRow{}).Where("id = ?", id).Updates(map[string]any{"phase": "prepared", "bytes_done": size}).Error
+	}); err != nil {
+		return storageObjectRow{}, err
+	}
+	return object, nil
 }
 
-func (r *RunsRepo) advanceExpiredWorkspaceLease(tx *gorm.DB, runID, token string, now time.Time) error {
-	// The row lock serializes this with BeginWorkspaceUse and other saves, so
-	// the lease cannot change between the lookup and the update. A holder
-	// that still started the capture therefore keeps the publish; once
-	// another holder takes over the token no longer matches.
-	result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ?", runID, token).
-		Update("lease_until", now.Add(workspaceCheckpointFileLeaseExtension))
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-func (r *RunsRepo) installStoredFile(staging, name string, now time.Time) error {
-	dir, err := os.Open(r.checkpointDir)
-	if err != nil {
+func publishStorageMetadata(tx *gorm.DB, id string) error {
+	if err := tx.Model(&storageObjectRow{}).Where("id = ?", id).Update("state", "live").Error; err != nil {
 		return err
 	}
-	defer dir.Close()
-	if err := os.Chtimes(staging, now, now); err != nil {
-		return err
-	}
-	if err := os.Rename(staging, filepath.Join(r.checkpointDir, name)); err != nil {
-		return err
-	}
-	// The file and directory entry must be durable before MySQL can publish
-	// the pointer. An ambiguous commit leaves the file for reference-aware GC.
-	return dir.Sync()
-}
-
-func (r *RunsRepo) workspaceCheckpointFileIntact(ctx context.Context, item WorkspaceCheckpoint) bool {
-	if !isWorkspaceCheckpointFileID(item.ArchiveID) {
-		return false
-	}
-	file, err := r.openWorkspaceCheckpointFile(item)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	_, err = io.Copy(io.Discard, checkpointFileContextReader{ctx, file})
-	return err == nil
-}
-
-func isWorkspaceCheckpointFileID(id string) bool {
-	return isStoredFileID(id, workspaceCheckpointFilePrefix)
-}
-
-func isStoredFileID(id, prefix string) bool {
-	value, ok := strings.CutPrefix(id, prefix)
-	if !ok || len(value) != 48 {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
+	return tx.Model(&storageJobRow{}).Where("id = ?", id).Update("phase", "published").Error
 }
 
 func (r *RunsRepo) openWorkspaceCheckpointFile(item WorkspaceCheckpoint) (io.ReadCloser, error) {
-	if r.checkpointDir == "" {
-		return nil, fmt.Errorf("AGENTFLOW_WORKSPACE_CHECKPOINT_DIR is required to restore this checkpoint")
+	if !isStoredFileID(item.StorageObjectID, workspaceCheckpointFilePrefix) || item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes || item.ArchiveChunks != 0 {
+		return nil, fmt.Errorf("工作区快照校验失败：invalid external checkpoint manifest")
 	}
-	if item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes || item.ArchiveChunks != 0 || len(item.SHA256) != 64 {
-		return nil, fmt.Errorf("工作区快照校验失败：invalid file manifest")
-	}
-	id := item.StorageObjectID
-	if id == "" { id = item.ArchiveID }
-	source, err := r.openStoredFile(id+workspaceCheckpointFileSuffix, item.ArchiveBytes, item.SHA256)
+	source, err := r.openStorageObject(item.StorageObjectID, "checkpoint", item.ArchiveBytes, item.SHA256)
 	if err != nil {
 		return nil, fmt.Errorf("工作区快照校验失败：%w", err)
 	}
 	return source, nil
 }
 
+func (r *RunsRepo) openStorageObject(id, kind string, size int64, digest string) (io.ReadCloser, error) {
+	var object storageObjectRow
+	if err := r.DB.Where("id = ?", id).Take(&object).Error; err != nil {
+		return nil, err
+	}
+	if object.StoreID != r.checkpointStoreID || object.Kind != kind || object.State != "live" || object.CompressedBytes != size || object.SHA256 != digest || object.FormatVersion != 1 {
+		return nil, fmt.Errorf("external storage object metadata mismatch")
+	}
+	suffix := runArtifactFileSuffix
+	if kind == "checkpoint" {
+		suffix = workspaceCheckpointFileSuffix
+	}
+	return r.openStoredFile(id+suffix, size, digest)
+}
+
 func (r *RunsRepo) openStoredFile(name string, size int64, digest string) (io.ReadCloser, error) {
-	root, err := os.OpenRoot(r.checkpointDir)
+	if filepath.Base(name) != name || size < 0 {
+		return nil, fmt.Errorf("invalid stored object name or length")
+	}
+	expected, err := hex.DecodeString(digest)
+	if err != nil || len(expected) != sha256.Size {
+		return nil, fmt.Errorf("invalid stored object digest")
+	}
+	root, err := r.openStorageRoot()
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +259,7 @@ func (r *RunsRepo) openStoredFile(name string, size int64, digest string) (io.Re
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() != size {
+	if !storageRegularFile(info) || info.Size() != size {
 		return nil, fmt.Errorf("invalid stored file size or mode")
 	}
 	file, err := root.Open(name)
@@ -272,7 +267,7 @@ func (r *RunsRepo) openStoredFile(name string, size int64, digest string) (io.Re
 		return nil, err
 	}
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || opened.Size() != size {
+	if err != nil || !os.SameFile(info, opened) || !storageRegularFile(opened) || opened.Size() != size {
 		file.Close()
 		return nil, fmt.Errorf("stored file changed while opening")
 	}
@@ -298,125 +293,31 @@ func (r *storedFileReader) Read(p []byte) (int, error) {
 	r.checksum.Write(p[:n])
 	r.remaining -= int64(n)
 	if r.remaining == 0 && (err == nil || err == io.EOF) {
-		err = io.EOF
-		if hex.EncodeToString(r.checksum.Sum(nil)) != r.digest {
-			err = fmt.Errorf("stored file checksum mismatch")
+		var extra [1]byte
+		count, tailErr := r.file.Read(extra[:])
+		if count != 0 || tailErr != io.EOF {
+			r.err = fmt.Errorf("stored file grew or failed EOF verification")
+		} else if !bytes.Equal(r.checksum.Sum(nil), mustDecodeDigest(r.digest)) {
+			r.err = fmt.Errorf("stored file checksum mismatch")
+		} else {
+			r.err = io.EOF
 		}
-	} else if err == io.EOF {
+		return n, r.err
+	}
+	if err == io.EOF {
 		err = io.ErrUnexpectedEOF
 	}
-	r.err = err
+	if err != nil {
+		r.err = err
+	}
 	return n, err
 }
-
-func (r *storedFileReader) Close() error { return r.file.Close() }
+func mustDecodeDigest(digest string) []byte { value, _ := hex.DecodeString(digest); return value }
+func (r *storedFileReader) Close() error    { return r.file.Close() }
 
 type checkpointFileContextReader struct {
 	ctx context.Context
 	io.Reader
-}
-
-func (r *RunsRepo) WorkspaceCheckpointStorageConfigured() bool { return r.checkpointDir != "" }
-
-// PruneRunStorageFiles removes abandoned staging files and unreferenced
-// archives and artifacts. The age cutoff exceeds the checkpoint save and lease budgets.
-// A failed manifest query must preserve the files in that batch.
-func (r *RunsRepo) PruneRunStorageFiles(ctx context.Context, now time.Time) error {
-	if r.checkpointDir == "" {
-		return nil
-	}
-	root, err := os.OpenRoot(r.checkpointDir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	dir, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	cutoff := now.Add(-time.Hour)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		entries, readErr := dir.ReadDir(256)
-		if err := r.pruneRunStorageFileBatch(ctx, root, entries, cutoff); err != nil {
-			return err
-		}
-		if readErr == io.EOF {
-			return nil
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-}
-
-func (r *RunsRepo) pruneRunStorageFileBatch(ctx context.Context, root *os.Root, entries []os.DirEntry, cutoff time.Time) error {
-	var archiveIDs, artifactIDs, remove []string
-	for _, entry := range entries {
-		id, hasSuffix := strings.CutSuffix(entry.Name(), workspaceCheckpointFileSuffix)
-		archive := hasSuffix && isWorkspaceCheckpointFileID(id)
-		artifactID, hasSuffix := strings.CutSuffix(entry.Name(), runArtifactFileSuffix)
-		artifact := hasSuffix && isStoredFileID(artifactID, runArtifactFilePrefix)
-		staging := strings.HasPrefix(entry.Name(), workspaceCheckpointTempPrefix) || strings.HasPrefix(entry.Name(), runArtifactTempPrefix)
-		if !archive && !artifact && !staging {
-			continue
-		}
-		info, err := entry.Info()
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
-			continue
-		}
-		if archive {
-			archiveIDs = append(archiveIDs, id)
-		} else if artifact {
-			artifactIDs = append(artifactIDs, artifactID)
-		} else {
-			remove = append(remove, entry.Name())
-		}
-	}
-	var err error
-	remove, err = r.appendUnreferencedStorageFiles(ctx, remove, archiveIDs, &WorkspaceCheckpoint{}, "archive_id", workspaceCheckpointFileSuffix)
-	if err != nil {
-		return err
-	}
-	remove, err = r.appendUnreferencedStorageFiles(ctx, remove, artifactIDs, &runArtifactBlobRow{}, "file_id", runArtifactFileSuffix)
-	if err != nil {
-		return err
-	}
-	for _, name := range remove {
-		if err := root.Remove(name); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
-}
-
-func (r *RunsRepo) appendUnreferencedStorageFiles(ctx context.Context, names, ids []string, model any, column, suffix string) ([]string, error) {
-	if len(ids) == 0 {
-		return names, nil
-	}
-	var referenced []string
-	if err := r.DB.WithContext(ctx).Model(model).Where(column+" IN ?", ids).Pluck(column, &referenced).Error; err != nil {
-		return nil, err
-	}
-	keep := make(map[string]bool, len(referenced))
-	for _, id := range referenced {
-		keep[id] = true
-	}
-	for _, id := range ids {
-		if !keep[id] {
-			names = append(names, id+suffix)
-		}
-	}
-	return names, nil
 }
 
 func (r checkpointFileContextReader) Read(p []byte) (int, error) {
