@@ -182,12 +182,28 @@ func pushWorkBranch(ctx context.Context, workspace, branch, message string, requ
 			}
 			return "", fmt.Errorf("远程工作分支 %s 有本机没有的提交，拒绝覆盖（请检查是否有人手动推送过该分支）: %w", branch, pushErr)
 		}
+		if !isGitNetworkError(pushErr) {
+			break
+		}
 	}
 	if pushErr != nil {
 		return "", fmt.Errorf("push work branch %s: %w", branch, pushErr)
 	}
 	_, _ = C(ctx, workspace, "update-ref", trackingRef, head)
 	return head, nil
+}
+
+func isGitNetworkError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"timed out", "timeout", "could not resolve host", "failed to connect", "connection reset", "network is unreachable", "tls", "gnutls", "temporary failure in name resolution", "ssh_exchange_identification"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasWork reports whether a checkout differs from its base branch: uncommitted
