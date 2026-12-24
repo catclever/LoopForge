@@ -36,17 +36,25 @@ type GitNetworkDiagnostic struct {
 
 func diagnosticTail(s string) (string, bool) {
 	s = strings.TrimSpace(s)
-	for i, line := range strings.Split(s, "\n") {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
 		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "authorization:") || strings.Contains(lower, "password=") || strings.Contains(lower, "token=") {
-			parts := strings.SplitN(line, ":", 2)
-			if len(parts) == 2 {
-				lines := strings.Split(s, "\n")
-				lines[i] = parts[0] + ": ***"
-				s = strings.Join(lines, "\n")
+		for _, key := range []string{"authorization", "cookie", "password", "token", "secret"} {
+			if idx := strings.Index(lower, key); idx >= 0 {
+				sep := strings.IndexAny(line[idx+len(key):], ":=")
+				if sep >= 0 {
+					sep += idx + len(key)
+					lines[i] = line[:idx+len(key)] + line[sep:sep+1] + " ***"
+					break
+				}
+				if key == "authorization" || key == "cookie" {
+					lines[i] = line[:idx+len(key)] + " ***"
+					break
+				}
 			}
 		}
 	}
+	s = strings.Join(lines, "\n")
 	if len(s) <= gitDiagnosticTail {
 		return s, false
 	}
@@ -70,11 +78,11 @@ func diagnosticHost(ctx context.Context, args []string) string {
 }
 
 func recordGitDiagnostic(workspace string, args []string, ctx context.Context, started time.Time, output string, runErr error) {
-	if len(args) == 0 || args[0] != "push" {
+	if !isGitPushArgs(args) {
 		return
 	}
 	tail, truncated := diagnosticTail(Redact(output, TokenFrom(ctx)))
-	d := GitNetworkDiagnostic{RemoteHost: diagnosticHost(ctx, args), Command: args[0], StartedAt: started, FinishedAt: time.Now().UTC(), TimeoutSeconds: int(gitNetworkTimeout() / time.Second), OutputTail: tail, OutputTruncated: truncated, Attempt: gitAttempt(ctx), Classification: gitErrorClassification(ctx, runErr)}
+	d := GitNetworkDiagnostic{RemoteHost: diagnosticHost(ctx, args), Command: "push", StartedAt: started, FinishedAt: time.Now().UTC(), TimeoutSeconds: int(gitNetworkTimeout() / time.Second), OutputTail: tail, OutputTruncated: truncated, Attempt: gitAttempt(ctx), Classification: gitErrorClassification(ctx, runErr)}
 	if deadline, ok := ctx.Deadline(); ok {
 		d.OuterDeadline = time.Until(deadline) <= 0
 	}

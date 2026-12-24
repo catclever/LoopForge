@@ -78,3 +78,32 @@ func TestRunPushFakeGitTimesOut(t *testing.T) {
 		t.Fatalf("push timeout output=%q err=%v", out, err)
 	}
 }
+
+func TestWorkspaceExecutorAndCRecordPushDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	ctx := WithWorkspaceExecutor(context.Background(), func(_ context.Context, _ string, spec WorkspaceCommand) (string, error) {
+		return "token=hidden\nconnection reset", errors.New("connection reset")
+	})
+	if _, err := Run(ctx, dir, "push", "origin"); err == nil {
+		t.Fatal("expected executor error")
+	}
+	if _, err := C(ctx, dir, "push", "origin"); err == nil {
+		t.Fatal("expected C error")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, gitDiagnosticFile))
+	if err != nil || strings.Count(string(b), `"command":"push"`) != 2 {
+		t.Fatalf("executor diagnostics missing: %s (%v)", b, err)
+	}
+	if strings.Contains(string(b), "hidden") {
+		t.Fatal("executor diagnostic leaked token")
+	}
+}
+
+func TestDiagnosticTailRedactsCredentialForms(t *testing.T) {
+	got, _ := diagnosticTail("password=one\ntoken=two\nsecret: three\nAuthorization Bearer four\nCookie: session=five")
+	for _, leaked := range []string{"one", "two", "three", "four", "five"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("credential leaked in %q", got)
+		}
+	}
+}

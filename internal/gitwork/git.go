@@ -29,15 +29,26 @@ func gitNetworkTimeout() time.Duration {
 }
 
 func withGitNetworkTimeout(ctx context.Context, args []string) (context.Context, context.CancelFunc) {
-	for _, arg := range args {
-		if arg == "push" {
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= gitNetworkTimeout() {
-				return ctx, func() {}
-			}
-			return context.WithTimeout(ctx, gitNetworkTimeout())
+	if isGitPushArgs(args) {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= gitNetworkTimeout() {
+			return ctx, func() {}
 		}
+		return context.WithTimeout(ctx, gitNetworkTimeout())
 	}
 	return ctx, func() {}
+}
+
+func isGitPushArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-C" {
+			i++
+			continue
+		}
+		if args[i] == "push" {
+			return true
+		}
+	}
+	return false
 }
 
 func gitLowSpeedLimit() int {
@@ -60,7 +71,9 @@ func Run(ctx context.Context, workspace string, args ...string) (string, error) 
 	ctx, cancel := withGitNetworkTimeout(ctx, args)
 	defer cancel()
 	if run := workspaceExecutor(ctx); run != nil {
+		started := time.Now().UTC()
 		out, err := run(ctx, workspace, WorkspaceCommand{Args: args})
+		recordGitDiagnostic(workspace, args, ctx, started, out, err)
 		return strings.TrimSpace(out), err
 	}
 	token := TokenFrom(ctx)
@@ -143,11 +156,8 @@ func command(ctx context.Context, workspace string, sshEnv map[string]string, ar
 	credential, endpoint, remote := httpCredentialForCommand(ctx, args)
 	authArgs := scopedHTTPAuthArgs(credential)
 	commandArgs := append([]string{"-c", "core.fsmonitor="}, authArgs...)
-	for _, arg := range args {
-		if arg == "push" {
-			commandArgs = append(commandArgs, "-c", fmt.Sprintf("http.lowSpeedLimit=%d", gitLowSpeedLimit()), "-c", fmt.Sprintf("http.lowSpeedTime=%d", gitLowSpeedTime()))
-			break
-		}
+	if isGitPushArgs(args) {
+		commandArgs = append(commandArgs, "-c", fmt.Sprintf("http.lowSpeedLimit=%d", gitLowSpeedLimit()), "-c", fmt.Sprintf("http.lowSpeedTime=%d", gitLowSpeedTime()))
 	}
 	cmd := exec.CommandContext(ctx, "git", append(commandArgs, args...)...)
 	cmd.Dir = dir
