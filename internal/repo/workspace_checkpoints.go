@@ -18,23 +18,24 @@ import (
 )
 
 type WorkspaceCheckpoint struct {
-	StorageObjectID   string     `gorm:"size:64;index;default:null" json:"-"`
-	StorageGeneration int64      `gorm:"not null;default:0" json:"-"`
-	ArchiveID         string     `gorm:"size:64" json:"-"`
-	ArchiveBytes      int64      `json:"-"`
-	ArchiveChunks     int        `json:"-"`
-	SaveFailures      int        `json:"-"`
-	SaveRetryAt       *time.Time `json:"nextSaveAttemptAt,omitempty"`
-	RunID             string     `gorm:"primaryKey;size:64" json:"-"`
-	Archive           []byte     `gorm:"type:mediumblob" json:"-"`
-	SHA256            string     `gorm:"size:64" json:"-"`
-	LastUsedAt        time.Time  `json:"lastUsedAt"`
-	SavedAt           *time.Time `json:"savedAt,omitempty"`
-	FollowUp          bool       `json:"followUp"`
-	Error             string     `gorm:"type:text" json:"error,omitempty"`
-	LeaseHandoffID    string     `gorm:"size:64" json:"-"`
-	LeaseToken        string     `gorm:"size:64" json:"-"`
-	LeaseUntil        *time.Time `json:"-"`
+	StorageReclaimedAt *time.Time `json:"storageReclaimedAt,omitempty"`
+	StorageObjectID    string     `gorm:"size:64;index;default:null" json:"-"`
+	StorageGeneration  int64      `gorm:"not null;default:0" json:"-"`
+	ArchiveID          string     `gorm:"size:64" json:"-"`
+	ArchiveBytes       int64      `json:"-"`
+	ArchiveChunks      int        `json:"-"`
+	SaveFailures       int        `json:"-"`
+	SaveRetryAt        *time.Time `json:"nextSaveAttemptAt,omitempty"`
+	RunID              string     `gorm:"primaryKey;size:64" json:"-"`
+	Archive            []byte     `gorm:"type:mediumblob" json:"-"`
+	SHA256             string     `gorm:"size:64" json:"-"`
+	LastUsedAt         time.Time  `json:"lastUsedAt"`
+	SavedAt            *time.Time `json:"savedAt,omitempty"`
+	FollowUp           bool       `json:"followUp"`
+	Error              string     `gorm:"type:text" json:"error,omitempty"`
+	LeaseHandoffID     string     `gorm:"size:64" json:"-"`
+	LeaseToken         string     `gorm:"size:64" json:"-"`
+	LeaseUntil         *time.Time `json:"-"`
 	// LeaseRenewedAt is when the lease was last taken or renewed, on the
 	// database clock on MySQL (see leaseRenewalClock). LeaseUntil is written
 	// by the holder's own clock, so it cannot tell another replica how long

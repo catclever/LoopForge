@@ -115,7 +115,7 @@ func (r *RunsRepo) StorageInventory(ctx context.Context, run string, limit int) 
 		}
 	}
 	for _, cp := range checkpoints {
-		if cp.SavedAt == nil || cp.SHA256 == "" {
+		if cp.StorageReclaimedAt != nil || cp.SavedAt == nil || cp.SHA256 == "" {
 			continue
 		}
 		size, err := storageCheckpointBytes(r.DB, cp)
@@ -136,6 +136,9 @@ func (r *RunsRepo) StorageInventory(ctx context.Context, run string, limit int) 
 		return plan, fmt.Errorf("artifact inventory exceeds limit")
 	}
 	for _, a := range artifacts {
+		if a.StorageReclaimedAt != nil {
+			continue
+		}
 		add(StorageEntry{Kind: "artifact", RunID: a.RunID, ArtifactID: a.ID, Generation: a.StorageGeneration, ObjectID: a.StorageObjectID, SHA256: a.Digest, Bytes: a.Size, Chunks: int((a.Size + artifactBlobChunkBytes - 1) / artifactBlobChunkBytes)})
 	}
 	var jobs []storageJobRow
@@ -214,6 +217,9 @@ func (r *RunsRepo) validateStorageEntry(tx *gorm.DB, e StorageEntry) error {
 		if err != nil {
 			return err
 		}
+		if cp.StorageReclaimedAt != nil {
+			return ErrStorageReclaimed
+		}
 		if cp.StorageGeneration != e.Generation || cp.StorageObjectID != e.ObjectID || cp.SHA256 != e.SHA256 || size != e.Bytes || cp.ArchiveID != e.ArchiveID || cp.ArchiveChunks != e.Chunks {
 			return ErrRunDecisionStale
 		}
@@ -221,6 +227,9 @@ func (r *RunsRepo) validateStorageEntry(tx *gorm.DB, e StorageEntry) error {
 		var row runArtifactBlobRow
 		if err := tx.Where("run_id = ? AND id = ?", e.RunID, e.ArtifactID).Take(&row).Error; err != nil {
 			return err
+		}
+		if row.StorageReclaimedAt != nil {
+			return ErrStorageReclaimed
 		}
 		if row.StorageGeneration != e.Generation || row.StorageObjectID != e.ObjectID || row.Digest != e.SHA256 || row.Size != e.Bytes {
 			return ErrRunDecisionStale
