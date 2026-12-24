@@ -74,7 +74,14 @@ func (r *RunsRepo) WorkspaceCheckpointArchive(runID string) ([]byte, error) {
 		return nil, err
 	}
 	defer source.Close()
-	return io.ReadAll(source)
+	body, err := io.ReadAll(io.LimitReader(source, workspaceCheckpointArchiveBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > workspaceCheckpointArchiveBytes {
+		return nil, fmt.Errorf("checkpoint exceeds buffered read budget; use OpenWorkspaceCheckpointArchive")
+	}
+	return body, nil
 }
 func (r *RunsRepo) BeginWorkspaceUse(runID string, now time.Time) (string, error) {
 	token, _, err := r.BeginWorkspaceUsePreemptingSave(runID, now)
@@ -214,6 +221,9 @@ func (r *RunsRepo) RenewWorkspaceUse(runID, token string, now time.Time) error {
 				return ErrWorkspaceInUse
 			}
 			return err
+		}
+		if checkpoint.LeaseUntil == nil || !checkpoint.LeaseUntil.After(now) {
+			return ErrWorkspaceInUse
 		}
 		// The row is locked through the run and was just read with this token;
 		// an unchanged lease_until (same-millisecond renewal) is still a renewal.
