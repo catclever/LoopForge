@@ -21,11 +21,12 @@ func main() {
 }
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: agentflow-storage inventory|migrate|verify|legacy-purge [flags]")
+		return fmt.Errorf("usage: agentflow-storage inventory|migrate|verify|legacy-purge|reclaim [flags]")
 	}
 	action := args[0]
 	flags := flag.NewFlagSet("agentflow-storage", flag.ContinueOnError)
 	planPath := flags.String("plan", "", "reviewed inventory plan JSON")
+	dryRun := flags.Bool("dry-run", false, "generate a reclaim plan or preview without mutation")
 	output := flags.String("output", "", "inventory output JSON (exclusive creation)")
 	runID := flags.String("run", "", "filter inventory to a run")
 	apply := flags.Bool("apply", false, "explicitly execute the reviewed plan")
@@ -39,13 +40,16 @@ func run(args []string, out io.Writer) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
+	if *dryRun && *apply {
+		return fmt.Errorf("--dry-run and --apply are mutually exclusive")
+	}
 	if flags.NArg() != 0 || *rate < 0 || *skip < 0 || *timeout <= 0 {
 		return fmt.Errorf("invalid arguments")
 	}
-	if action != "inventory" && action != "migrate" && action != "verify" && action != "legacy-purge" {
+	if action != "inventory" && action != "migrate" && action != "verify" && action != "legacy-purge" && action != "reclaim" {
 		return fmt.Errorf("unknown action %q", action)
 	}
-	if action != "inventory" && *planPath == "" {
+	if action != "inventory" && action != "reclaim" && *planPath == "" {
 		return fmt.Errorf("--plan is required")
 	}
 	if action == "inventory" && *apply {
@@ -67,11 +71,14 @@ func run(args []string, out io.Writer) error {
 	defer cancel()
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
-	if action == "inventory" {
+	if action == "inventory" || action == "reclaim" && !*apply && *planPath == "" {
 		if *apply {
 			return fmt.Errorf("inventory does not accept --apply")
 		}
 		plan, err := store.StorageInventory(ctx, *runID, *limit)
+		if action == "reclaim" {
+			plan.Operation = "reclaim"
+		}
 		if err != nil {
 			return err
 		}
@@ -107,6 +114,8 @@ func run(args []string, out io.Writer) error {
 	opt := repo.StorageOptions{Apply: *apply, Batch: *batch, RateBytes: *rate, Observation: *observation, BackupID: *backup, PurgeEnabled: os.Getenv("AGENTFLOW_STORAGE_LEGACY_PURGE") == "true"}
 	var results []repo.StorageResult
 	switch action {
+	case "reclaim":
+		results, err = store.StorageReclaim(ctx, plan, opt)
 	case "migrate":
 		results, err = store.StorageMigrate(ctx, plan, opt)
 	case "verify":
