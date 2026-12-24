@@ -137,11 +137,15 @@ type AssistantRepo struct {
 // run leases and workflow metrics.
 type RunsRepo struct {
 	*deps
-	assistant     *AssistantRepo
-	issues        *IssuesRepo
-	catalog       *CatalogRepo
-	runners       *RunnersRepo
-	notifications *NotificationsRepo
+	checkpointDir            string
+	checkpointStoreID        string
+	checkpointInstallationID string
+	testStorageDir           string
+	assistant                *AssistantRepo
+	issues                   *IssuesRepo
+	catalog                  *CatalogRepo
+	runners                  *RunnersRepo
+	notifications            *NotificationsRepo
 	*BotInteractionsRepo
 }
 
@@ -288,6 +292,9 @@ func Open(dsn string) (*Store, error) {
 // in-flight background goroutines fail gracefully ("sql: database is closed")
 // instead of panicking on a nil handle.
 func (s *Store) Close() {
+	if s.RunsRepo.testStorageDir != "" {
+		defer os.RemoveAll(s.RunsRepo.testStorageDir)
+	}
 	if s.DB == nil {
 		return
 	}

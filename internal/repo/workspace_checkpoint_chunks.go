@@ -2,15 +2,13 @@ package repo
 
 import (
 	"bytes"
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"hash"
 	"io"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const workspaceCheckpointChunkBytes = 4 << 20
@@ -27,90 +25,24 @@ type workspaceCheckpointChunk struct {
 
 func (workspaceCheckpointChunk) TableName() string { return "run_workspace_checkpoint_chunks" }
 
-// Stage bounded rows, then publish the manifest by lease CAS. A failed save
-// cannot replace the previous archive. Crashed staging rows expire on the next
-// save; deleting a run also deletes all its chunks.
+// SaveWorkspaceCheckpointStream writes only to the configured file store. SQL
+// payloads below are retained exclusively for legacy reads.
 func (r *RunsRepo) SaveWorkspaceCheckpointStream(runID, token string, now time.Time, source io.Reader) error {
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
-		return err
-	}
-	id := hex.EncodeToString(raw)
-	commitMayHavePublished := false
-	defer func() {
-		if !commitMayHavePublished {
-			r.DB.Where("run_id = ? AND archive_id = ?", runID, id).Delete(&workspaceCheckpointChunk{})
-		}
-	}()
-	if err := r.DB.Where("run_id = ? AND created_at < ? AND archive_id NOT IN (?)", runID, time.Now().UTC().Add(-time.Hour),
-		r.DB.Model(&WorkspaceCheckpoint{}).Select("COALESCE(archive_id, '')").Where("run_id = ?", runID)).Delete(&workspaceCheckpointChunk{}).Error; err != nil {
-		return err
-	}
-	hash := sha256.New()
-	var size int64
-	count := 0
-	buffer := make([]byte, workspaceCheckpointChunkBytes)
-	for {
-		n, err := io.ReadFull(source, buffer)
-		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-			return err
-		}
-		if n == 0 {
-			break
-		}
-		size += int64(n)
-		if size > workspaceCheckpointArchiveBytes {
-			return fmt.Errorf("workspace checkpoint exceeds archive size limit")
-		}
-		var active int64
-		if err := r.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Count(&active).Error; err != nil {
-			return err
-		}
-		if active != 1 {
-			return ErrWorkspaceInUse
-		}
-		chunk := workspaceCheckpointChunk{RunID: runID, ArchiveID: id, Sequence: count, Data: buffer[:n], CreatedAt: time.Now().UTC()}
-		if err := r.DB.Create(&chunk).Error; err != nil {
-			return err
-		}
-		hash.Write(buffer[:n])
-		count++
-		if err == io.ErrUnexpectedEOF {
-			break
-		}
-	}
-	if size == 0 {
-		return fmt.Errorf("empty workspace checkpoint")
-	}
-	return r.DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := r.takeRunForUpdate(tx, runID); err != nil {
-			return err
-		}
-		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Updates(map[string]any{
-			"archive": nil, "archive_id": id, "archive_bytes": size, "archive_chunks": count,
-			"sha256": hex.EncodeToString(hash.Sum(nil)), "saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil,
-		})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrWorkspaceInUse
-		}
-		if err := tx.Where("run_id = ? AND archive_id <> ?", runID, id).Delete(&workspaceCheckpointChunk{}).Error; err != nil {
-			return err
-		}
-		// A lost commit reply does not prove that the manifest was rolled back.
-		commitMayHavePublished = true
-		return nil
-	})
+	return r.saveWorkspaceCheckpointFile(context.Background(), runID, token, now, source)
 }
 
 func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, error) {
 	var item WorkspaceCheckpoint
-	if err := r.DB.Where("run_id = ?", runID).Take(&item).Error; err != nil {
+	if err := r.DB.Omit("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
 	}
+	if item.StorageObjectID != "" {
+		return r.openWorkspaceCheckpointFile(item)
+	}
 	if item.ArchiveID == "" {
+		if err := r.DB.Select("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
+			return nil, err
+		}
 		if len(item.Archive) == 0 {
 			return nil, fmt.Errorf("该任务尚无可恢复的工作区快照；未保存的历史文件无法恢复")
 		}

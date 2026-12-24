@@ -85,8 +85,8 @@ func checkpointPublishCommitError(t *testing.T, store *Store) {
 				t.Fatal(err)
 			}
 			var chunks int64
-			if err := store.DB.Model(&workspaceCheckpointChunk{}).Where("run_id = ?", runID).Count(&chunks).Error; err != nil || chunks != 1 {
-				t.Fatalf("retry should retain only the published chunk: count %d, error %v", chunks, err)
+			if err := store.DB.Model(&workspaceCheckpointChunk{}).Where("run_id = ?", runID).Count(&chunks).Error; err != nil || chunks != 0 {
+				t.Fatalf("external retry must not create SQL chunks: count %d, error %v", chunks, err)
 			}
 		})
 	}
@@ -116,7 +116,7 @@ type checkpointCommitFaultTx struct {
 
 func (tx *checkpointCommitFaultTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	result, err := tx.Tx.ExecContext(ctx, query, args...)
-	if err == nil && strings.HasPrefix(query, "UPDATE") && strings.Contains(query, "run_workspace_checkpoints") && strings.Contains(query, "archive_id") {
+	if err == nil && strings.HasPrefix(query, "UPDATE") && strings.Contains(query, "run_workspace_checkpoints") && strings.Contains(query, "storage_object_id") {
 		tx.publish = true
 	}
 	return result, err
