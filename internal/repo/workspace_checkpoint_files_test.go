@@ -235,8 +235,11 @@ func TestExternalWritesRefuseMissingStoreAndPreserveManifest(t *testing.T) {
 
 func TestExternalPublicationRejectsGenerationChangeDuringCopy(t *testing.T) {
 	s, id, token := externalTestRun(t)
+	if err := s.SaveWorkspaceCheckpoint(id, token, time.Now().UTC(), []byte("prior generation")); err != nil {
+		t.Fatal(err)
+	}
 	reader := &storageCallbackReader{Reader: strings.NewReader("stale bytes"), callback: func() {
-		if err := s.SaveWorkspaceCheckpoint(id, token, time.Now().UTC(), []byte("new generation")); err != nil {
+		if err := s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("storage_generation", gorm.Expr("storage_generation + 1")).Error; err != nil {
 			t.Fatal(err)
 		}
 	}}
@@ -244,7 +247,7 @@ func TestExternalPublicationRejectsGenerationChangeDuringCopy(t *testing.T) {
 		t.Fatal("stale capture published", err)
 	}
 	got, err := s.WorkspaceCheckpointArchive(id)
-	if err != nil || string(got) != "new generation" {
+	if err != nil || string(got) != "prior generation" {
 		t.Fatal(string(got), err)
 	}
 }

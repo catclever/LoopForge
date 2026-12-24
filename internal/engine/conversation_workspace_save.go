@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"context"
 	"errors"
 	"os"
@@ -27,12 +28,16 @@ func (e *Engine) saveConversationWorkspaceAfterUse(ctx context.Context, id, toke
 // path. Compression, upload and publication run independently of the turn.
 // Foreground use can supersede this lease, even from another API instance.
 func (e *Engine) EndConversationWorkspaceUseAsync(ctx context.Context, id, token string) (<-chan error, error) {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return nil, err
+	}
 	usedAt := time.Now().UTC()
 	saveToken, err := e.repo.HandoffWorkspaceUseToSave(id, token, usedAt)
 	if err != nil {
 		return nil, err
 	}
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limits.Operation)
 	saveCtx = WithConversationWorkspaceToken(saveCtx, saveToken, id)
 	e.conversationSaves.Store(saveToken, context.CancelFunc(cancel))
 	done := make(chan error, 1)
