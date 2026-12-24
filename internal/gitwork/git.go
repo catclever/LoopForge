@@ -7,13 +7,40 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"agentflow/internal/procwatch"
 )
 
+const (
+	GitNetworkTimeoutEnv     = "AGENTFLOW_GIT_NETWORK_TIMEOUT"
+	defaultGitNetworkTimeout = 60 * time.Second
+)
+
+func gitNetworkTimeout() time.Duration {
+	if d := procwatch.DurationEnv(GitNetworkTimeoutEnv, defaultGitNetworkTimeout); d > 0 {
+		return d
+	}
+	return defaultGitNetworkTimeout
+}
+
+func withGitNetworkTimeout(ctx context.Context, args []string) (context.Context, context.CancelFunc) {
+	for _, arg := range args {
+		if arg == "push" {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= gitNetworkTimeout() {
+				return ctx, func() {}
+			}
+			return context.WithTimeout(ctx, gitNetworkTimeout())
+		}
+	}
+	return ctx, func() {}
+}
+
 // Run executes git with the context's host-scoped credential helper or SSH
 // key. Output is trimmed and redacted; on failure it is part of the error.
 func Run(ctx context.Context, workspace string, args ...string) (string, error) {
+	ctx, cancel := withGitNetworkTimeout(ctx, args)
+	defer cancel()
 	if run := workspaceExecutor(ctx); run != nil {
 		out, err := run(ctx, workspace, WorkspaceCommand{Args: args})
 		return strings.TrimSpace(out), err
@@ -88,6 +115,16 @@ func command(ctx context.Context, workspace string, sshEnv map[string]string, ar
 	credential, endpoint, remote := httpCredentialForCommand(ctx, args)
 	authArgs := scopedHTTPAuthArgs(credential)
 	commandArgs := append([]string{"-c", "core.fsmonitor="}, authArgs...)
+	for _, arg := range args {
+		if arg == "push" {
+			seconds := int(gitNetworkTimeout() / time.Second)
+			if seconds < 1 {
+				seconds = 1
+			}
+			commandArgs = append(commandArgs, "-c", "http.lowSpeedLimit=1", "-c", fmt.Sprintf("http.lowSpeedTime=%d", seconds))
+			break
+		}
+	}
 	cmd := exec.CommandContext(ctx, "git", append(commandArgs, args...)...)
 	cmd.Dir = dir
 	cmd.Env = WithEnvValue(Env(""), "PWD", dir)
