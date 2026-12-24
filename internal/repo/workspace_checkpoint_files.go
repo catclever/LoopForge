@@ -217,7 +217,7 @@ func publishStorageMetadata(tx *gorm.DB, id string) error {
 }
 
 func (r *RunsRepo) openWorkspaceCheckpointFile(item WorkspaceCheckpoint) (io.ReadCloser, error) {
-	if !isStoredFileID(item.StorageObjectID, workspaceCheckpointFilePrefix) || item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes || item.ArchiveChunks != 0 {
+	if !isStoredFileID(item.StorageObjectID, workspaceCheckpointFilePrefix) || item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes {
 		return nil, fmt.Errorf("工作区快照校验失败：invalid external checkpoint manifest")
 	}
 	source, err := r.openStorageObject(item.StorageObjectID, "checkpoint", item.ArchiveBytes, item.SHA256)
