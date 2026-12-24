@@ -39,6 +39,9 @@ func (r *RunsRepo) openWorkspaceCheckpointArchive(runID string) (io.ReadCloser, 
 	if err := r.DB.Omit("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
 	}
+	if item.StorageReclaimedAt != nil {
+		return nil, ErrStorageReclaimed
+	}
 	if item.StorageObjectID != "" {
 		return r.openWorkspaceCheckpointFile(item)
 	}
