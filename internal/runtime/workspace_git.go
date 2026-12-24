@@ -44,7 +44,15 @@ func WithSandboxGit(ctx context.Context, sandbox Sandbox, credentials RunCredent
 		}
 		gitArgs := append([]string(nil), git.Args...)
 		if len(gitArgs) > 0 && gitArgs[0] == "push" {
-			gitArgs = append([]string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"}, gitArgs...)
+			limit := strings.TrimSpace(os.Getenv(gitwork.GitLowSpeedLimitEnv))
+			if limit == "" {
+				limit = "1024"
+			}
+			seconds := strings.TrimSpace(os.Getenv(gitwork.GitLowSpeedTimeEnv))
+			if seconds == "" {
+				seconds = "60"
+			}
+			gitArgs = append([]string{"-c", "http.lowSpeedLimit=" + limit, "-c", "http.lowSpeedTime=" + seconds}, gitArgs...)
 		}
 		command := CommandSpec{
 			WorkingDir: guestDir, Provider: "git", Stdin: git.Stdin, OwnProcessGroup: !docker,

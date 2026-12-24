@@ -172,7 +172,7 @@ func pushWorkBranch(ctx context.Context, workspace, branch, message string, requ
 			case <-time.After(time.Duration(attempt) * 2 * time.Second):
 			}
 		}
-		if _, pushErr = C(ctx, workspace, pushArgs...); pushErr == nil {
+		if _, pushErr = C(withGitAttempt(ctx, attempt+1), workspace, pushArgs...); pushErr == nil {
 			break
 		}
 		message := strings.ToLower(pushErr.Error())
@@ -194,8 +194,11 @@ func pushWorkBranch(ctx context.Context, workspace, branch, message string, requ
 }
 
 func isGitNetworkError(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
 	}
 	msg := strings.ToLower(err.Error())
 	for _, s := range []string{"timed out", "timeout", "could not resolve host", "failed to connect", "connection reset", "network is unreachable", "tls", "gnutls", "temporary failure in name resolution", "ssh_exchange_identification"} {
