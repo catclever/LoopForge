@@ -3,6 +3,7 @@ package repo
 import (
 	"agentflow/internal/domain"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,8 +226,10 @@ func TestWorkspaceCheckpointLeaseCASAndDurableIdleDeadline(t *testing.T) {
 	if claimed, err := s.ClaimCheckpointWorkspaceCleanup(r.ID, token, r.Revision, now.Add(time.Minute)); err != nil || claimed {
 		t.Fatal("recent activity reclaimed", err)
 	}
-	if err = s.RenewWorkspaceUse(r.ID, token, now.Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	for elapsed := 2 * time.Minute; elapsed <= time.Hour; elapsed += 2 * time.Minute {
+		if err = s.RenewWorkspaceUse(r.ID, token, now.Add(elapsed)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if claimed, err := s.ClaimCheckpointWorkspaceCleanup(r.ID, token, r.Revision, now.Add(time.Hour)); err != nil || !claimed {
 		t.Fatal("saved idle files not reclaimed", err)
@@ -290,5 +293,13 @@ func TestWorkspaceCheckpointDetectsCorruptArchiveAndPreservesLastGoodSave(t *tes
 	}
 	if _, err = s.WorkspaceCheckpointArchive(r.ID); err == nil {
 		t.Fatal("corrupt archive accepted")
+	}
+}
+
+func TestWorkspaceCheckpointRenewDoesNotReviveExpiredLease(t *testing.T) {
+	s, id, token := externalTestRun(t)
+	s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("lease_until", time.Now().UTC().Add(-time.Second))
+	if err := s.RenewWorkspaceUse(id, token, time.Now().UTC()); !errors.Is(err, ErrWorkspaceInUse) {
+		t.Fatal("expired lease revived", err)
 	}
 }

@@ -134,7 +134,7 @@ func TestWorkspaceCheckpointRejectsUnsafeAndCorruptArchivesAtomically(t *testing
 				t.Fatal("partial workspace exposed")
 			}
 			entries, _ := os.ReadDir(parent)
-			if len(entries) != 0 {
+			if len(entries) != 1 || entries[0].Name() != ".checkpoint-budget.lock" {
 				t.Fatal("staging files leaked")
 			}
 		})
@@ -202,7 +202,7 @@ func TestWorkspaceCheckpointRestoreNeverWritesThroughExternalSymlinks(t *testing
 				if escaped, _ := os.ReadDir(outside); len(escaped) != 0 {
 					t.Fatalf("restore escaped workspace: %v", escaped)
 				}
-				if entries, _ := os.ReadDir(parent); len(entries) != 1 {
+				if entries, _ := os.ReadDir(parent); len(entries) != 2 {
 					t.Fatal("staging files leaked")
 				}
 			}

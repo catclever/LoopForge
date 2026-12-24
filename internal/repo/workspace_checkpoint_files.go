@@ -3,6 +3,7 @@ package repo
 // File publication follows Tencent/LoopForge PR #1817, narrowed to immutable
 // writes and legacy SQL reads. No migration, retirement or garbage collection.
 import (
+	"agentflow/internal/checkpointpolicy"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -75,7 +76,11 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 	if before.LeaseToken != token || token == "" || before.LeaseUntil == nil || !before.LeaseUntil.After(time.Now().UTC()) {
 		return ErrWorkspaceInUse
 	}
-	object, err := r.stageStorageObject(ctx, "checkpoint", runID, source, workspaceCheckpointArchiveBytes, false)
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return err
+	}
+	object, err := r.stageStorageObject(ctx, "checkpoint", runID, source, limits.Archive, false)
 	if err != nil {
 		return err
 	}
@@ -151,8 +156,17 @@ func (r *RunsRepo) stageStorageObject(ctx context.Context, kind, owner string, s
 		return object, err
 	}
 	defer func() { f.Close(); root.Remove(name) }()
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return object, err
+	}
+	release, err := checkpointpolicy.Acquire(ctx, r.checkpointDir, limit, limits)
+	if err != nil {
+		return object, err
+	}
+	defer release()
 	sum := sha256.New()
-	size, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(checkpointFileContextReader{ctx, source}, limit+1))
+	size, err := io.Copy(io.MultiWriter(checkpointpolicy.Writer(ctx, f, r.checkpointDir, limits), sum), io.LimitReader(checkpointFileContextReader{ctx, source}, limit+1))
 	if err != nil {
 		return object, err
 	}
@@ -217,7 +231,11 @@ func publishStorageMetadata(tx *gorm.DB, id string) error {
 }
 
 func (r *RunsRepo) openWorkspaceCheckpointFile(item WorkspaceCheckpoint) (io.ReadCloser, error) {
-	if !isStoredFileID(item.StorageObjectID, workspaceCheckpointFilePrefix) || item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes || item.ArchiveChunks != 0 {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return nil, err
+	}
+	if !isStoredFileID(item.StorageObjectID, workspaceCheckpointFilePrefix) || item.ArchiveBytes <= 0 || item.ArchiveBytes > limits.Archive || item.ArchiveChunks != 0 {
 		return nil, fmt.Errorf("工作区快照校验失败：invalid external checkpoint manifest")
 	}
 	source, err := r.openStorageObject(item.StorageObjectID, "checkpoint", item.ArchiveBytes, item.SHA256)

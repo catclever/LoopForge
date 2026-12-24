@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"agentflow/internal/domain"
 	"agentflow/internal/repo"
 	"agentflow/internal/runtime"
@@ -19,15 +20,30 @@ import (
 )
 
 func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, token string, previous *repo.WorkspaceCheckpoint) error {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := e.checkpointLeaseContext(ctx, run.ID, token, limits.Operation)
+	defer cancel()
 	file, err := e.repo.CreateWorkspaceCheckpointTempFile()
 	if err != nil {
 		return err
 	}
 	defer func() { file.Close(); os.Remove(file.Name()) }()
 	digest := sha256.New()
-	var destination io.Writer = file
+	release, err := checkpointpolicy.Acquire(ctx, filepath.Dir(file.Name()), limits.Archive, limits)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	var destination io.Writer = checkpointpolicy.Writer(ctx, file, filepath.Dir(file.Name()), limits)
 	if previous != nil {
-		destination = io.MultiWriter(file, digest)
+		destination = io.MultiWriter(destination, digest)
 	}
 	runner := e.defaultExecutionRunner(run) != ""
 	if runner || e.foreignWorkspaceBind(run) {
@@ -85,6 +101,8 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	release()
+	release = nil
 	return e.repo.PublishWorkspaceCheckpointFile(ctx, run.ID, token, file)
 }
 
@@ -156,13 +174,17 @@ func (e *Engine) checkpointTransferRequest(ctx context.Context, run domain.Run, 
 	return result, nil
 }
 func (e *Engine) beginCheckpointExport(ctx context.Context, run domain.Run) (domain.RunnerWorkspaceResponse, error) {
-	response, err := e.requestWorkspaceCheckpoint(ctx, run, domain.RunnerWorkspaceRequest{RunID: run.ID, RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: domain.RunnerWorkspaceOperationCheckpointExport})
+	policy, err := e.checkpointRunnerPolicy(ctx, run)
+	if err != nil {
+		return domain.RunnerWorkspaceResponse{}, err
+	}
+	response, err := e.requestWorkspaceCheckpoint(ctx, run, domain.RunnerWorkspaceRequest{RunID: run.ID, RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: domain.RunnerWorkspaceOperationCheckpointExport, CheckpointTransfer: policy})
 	if err != nil {
 		return response, err
 	}
 	// Compatibility with runners predating chunked transfers. They can still
 	// save small workspaces; a large archive is never retried as a huge RPC.
-	if response.Status == 400 || strings.Contains(response.Error, "unsupported") {
+	if (response.Status == 400 || strings.Contains(response.Error, "unsupported")) && policy == nil {
 		response, err = e.requestWorkspaceCheckpoint(ctx, run, domain.RunnerWorkspaceRequest{RunID: run.ID, RunStatus: run.Status, WorkspaceLayout: run.ExecutionContext.RunnerWorkspaceLayout, Operation: domain.RunnerWorkspaceOperationCheckpoint})
 		if err != nil {
 			return response, err
@@ -171,6 +193,10 @@ func (e *Engine) beginCheckpointExport(ctx context.Context, run domain.Run) (dom
 	return response, nil
 }
 func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.Run, destination io.Writer) error {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return err
+	}
 	response, err := e.beginCheckpointExport(ctx, run)
 	if err != nil {
 		return err
@@ -196,6 +222,10 @@ func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.
 	if err = json.Unmarshal(response.Payload, &manifest); err != nil {
 		return err
 	}
+	if limits.Large() && (manifest.ID == "" || manifest.Protocol < 2 || manifest.MaxArchive != limits.Archive || manifest.MaxExpanded != limits.Expanded || manifest.MaxEntries != limits.Entries) {
+		e.closeCheckpointTransfer(ctx, run, manifest.ID)
+		return fmt.Errorf("Runner did not honor negotiated large checkpoint streaming policy")
+	}
 	if manifest.ID == "" {
 		var legacy struct {
 			Checkpoint []byte `json:"checkpoint"`
@@ -210,7 +240,7 @@ func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.
 		return err
 	}
 	defer e.closeCheckpointTransfer(ctx, run, manifest.ID)
-	if manifest.Size <= 0 || manifest.Size > runtime.WorkspaceCheckpointArchiveMaxBytes || len(manifest.SHA256) != 64 {
+	if manifest.Size <= 0 || manifest.Size > limits.Archive || len(manifest.SHA256) != 64 {
 		return fmt.Errorf("invalid checkpoint export manifest")
 	}
 	hash := sha256.New()
@@ -302,6 +332,15 @@ func legacyCheckpointMissingPath(message string) bool {
 }
 
 func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.Run, root string) error {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return err
+	}
+	if token := ConversationWorkspaceToken(ctx, run.ID); token != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = e.checkpointLeaseContext(ctx, run.ID, token, limits.Restore)
+		defer cancel()
+	}
 	source, err := e.repo.OpenWorkspaceCheckpointArchive(run.ID)
 	if err != nil {
 		return err
@@ -309,10 +348,14 @@ func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.R
 	defer source.Close()
 	sourceReader := workspaceCheckpointContextReader{ctx, source}
 	if root != "" {
-		return runtime.RestoreWorkspaceCheckpointFrom(root, sourceReader)
+		return runtime.RestoreWorkspaceCheckpointFromContext(ctx, root, sourceReader)
 	}
 	meta, _ := e.repo.WorkspaceCheckpoint(run.ID)
-	if meta.ArchiveBytes <= runtime.WorkspaceCheckpointMaxBytes {
+	policy, err := e.checkpointRunnerPolicy(ctx, run)
+	if err != nil {
+		return err
+	}
+	if meta.ArchiveBytes <= runtime.WorkspaceCheckpointMaxBytes && policy == nil {
 		archive, err := io.ReadAll(io.LimitReader(sourceReader, runtime.WorkspaceCheckpointMaxBytes+1))
 		if err != nil {
 			return err
@@ -326,7 +369,11 @@ func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.R
 		}
 		return workspaceCheckpointResponseError(response)
 	}
-	manifest, err := e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointUpload, &domain.WorkspaceCheckpointTransfer{Size: meta.ArchiveBytes, SHA256: meta.SHA256})
+	if policy == nil {
+		policy = &domain.WorkspaceCheckpointTransfer{}
+	}
+	policy.Size, policy.SHA256 = meta.ArchiveBytes, meta.SHA256
+	manifest, err := e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointUpload, policy)
 	if err != nil {
 		return err
 	}
@@ -391,4 +438,48 @@ func (w workspaceCheckpointContextWriter) Write(data []byte) (int, error) {
 		return 0, err
 	}
 	return w.destination.Write(data)
+}
+
+// Large policy requires an explicit end-to-end capability handshake, even when
+// a highly compressible archive would fit the legacy compressed byte limit.
+func (e *Engine) checkpointRunnerPolicy(ctx context.Context, run domain.Run) (*domain.WorkspaceCheckpointTransfer, error) {
+	l, err := checkpointpolicy.Load()
+	if err != nil {
+		return nil, err
+	}
+	if !l.Large() {
+		return nil, nil
+	}
+	cap, err := e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointCapabilities, nil)
+	if err != nil {
+		return nil, fmt.Errorf("large checkpoint requires upgraded Runner: %w", err)
+	}
+	if cap.Protocol < 2 || cap.MaxArchive < l.Archive || cap.MaxExpanded < l.Expanded || cap.MaxEntries < l.Entries {
+		return nil, fmt.Errorf("Runner checkpoint capability is below configured policy")
+	}
+	return &domain.WorkspaceCheckpointTransfer{Protocol: 2, MaxArchive: l.Archive, MaxExpanded: l.Expanded, MaxEntries: l.Entries}, nil
+}
+func (e *Engine) checkpointLeaseContext(parent context.Context, id, token string, budget time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				meta, ok := e.repo.WorkspaceCheckpoint(id)
+				if !ok || meta.LeaseToken != token || meta.LeaseUntil == nil || !meta.LeaseUntil.After(time.Now().UTC()) {
+					cancel()
+					return
+				}
+				if err := e.repo.RenewWorkspaceUse(id, token, time.Now().UTC()); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
 }

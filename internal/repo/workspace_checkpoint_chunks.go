@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -32,6 +33,10 @@ func (r *RunsRepo) SaveWorkspaceCheckpointStream(runID, token string, now time.T
 }
 
 func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, error) {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return nil, err
+	}
 	var item WorkspaceCheckpoint
 	if err := r.DB.Omit("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
@@ -40,6 +45,13 @@ func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, 
 		return r.openWorkspaceCheckpointFile(item)
 	}
 	if item.ArchiveID == "" {
+		var physical struct{ Size int64 }
+		if err := r.DB.Model(&WorkspaceCheckpoint{}).Select("LENGTH(archive) AS size").Where("run_id = ?", runID).Take(&physical).Error; err != nil {
+			return nil, err
+		}
+		if physical.Size > min(limits.Archive, checkpointpolicy.LegacyArchive) {
+			return nil, fmt.Errorf("legacy inline checkpoint exceeds read budget")
+		}
 		if err := r.DB.Select("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
 			return nil, err
 		}
@@ -52,7 +64,7 @@ func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, 
 		}
 		return io.NopCloser(bytes.NewReader(item.Archive)), nil
 	}
-	if item.ArchiveBytes <= 0 || item.ArchiveBytes > workspaceCheckpointArchiveBytes || item.ArchiveChunks != int((item.ArchiveBytes+workspaceCheckpointChunkBytes-1)/workspaceCheckpointChunkBytes) || len(item.SHA256) != 64 {
+	if item.ArchiveBytes <= 0 || item.ArchiveBytes > min(limits.Archive, checkpointpolicy.LegacyArchive) || item.ArchiveChunks != int((item.ArchiveBytes+workspaceCheckpointChunkBytes-1)/workspaceCheckpointChunkBytes) || len(item.SHA256) != 64 {
 		return nil, fmt.Errorf("工作区快照校验失败：invalid manifest")
 	}
 	reader := &workspaceCheckpointReader{repo: r, manifest: item, hash: sha256.New()}

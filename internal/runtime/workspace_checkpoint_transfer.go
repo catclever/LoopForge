@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"agentflow/internal/domain"
 	"context"
 	"crypto/rand"
@@ -31,6 +32,7 @@ type checkpointTransfer struct {
 	info              domain.WorkspaceCheckpointTransfer
 	offset            int64
 	used              time.Time
+	expires           time.Time
 }
 
 // WorkspaceCheckpointStatus checks for a surviving checkout without archiving it.
@@ -65,7 +67,8 @@ func (p *CheckpointTransfers) Sweep(now time.Time) {
 	defer p.mu.Unlock()
 	for id, item := range p.items {
 		if item.mu.TryLock() {
-			if now.Sub(item.used) > 5*time.Minute {
+			limits, err := checkpointpolicy.Load()
+			if err != nil || now.Sub(item.used) > limits.Idle || now.After(item.expires) {
 				item.file.Close()
 				removeCheckpointFile(item.file)
 				delete(p.items, id)
@@ -88,7 +91,15 @@ func (p *CheckpointTransfers) Close() {
 }
 
 func (p *CheckpointTransfers) Handle(ctx context.Context, root string, req domain.RunnerWorkspaceRequest) (response domain.RunnerWorkspaceResponse) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return domain.RunnerWorkspaceResponse{Status: 409, Error: err.Error()}
+	}
+	budget := limits.Operation
+	if req.Operation == domain.RunnerWorkspaceOperationCheckpointCommit {
+		budget = limits.Restore
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	response.Status = 200
 	value, err := p.handle(ctx, root, req)
@@ -106,12 +117,29 @@ func (p *CheckpointTransfers) Handle(ctx context.Context, root string, req domai
 	return
 }
 func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domain.RunnerWorkspaceRequest) (any, error) {
+	limits, err := checkpointpolicy.Load()
+	if err != nil {
+		return nil, err
+	}
 	p.Sweep(time.Now())
 	op := req.Operation
 	info := req.CheckpointTransfer
+	if op == domain.RunnerWorkspaceOperationCheckpointCapabilities {
+		return domain.WorkspaceCheckpointTransfer{Protocol: 2, MaxArchive: limits.Archive, MaxExpanded: limits.Expanded, MaxEntries: limits.Entries}, nil
+	}
+	if info != nil && info.Protocol >= 2 {
+		if info.MaxArchive <= 0 || info.MaxExpanded <= 0 || info.MaxEntries <= 0 || info.MaxArchive > limits.Archive || info.MaxExpanded > limits.Expanded || info.MaxEntries > limits.Entries {
+			return nil, fmt.Errorf("checkpoint policy exceeds Runner capability")
+		}
+		limits.Archive, limits.Expanded, limits.Entries = info.MaxArchive, info.MaxExpanded, info.MaxEntries
+	} else {
+		limits.Archive = min(limits.Archive, checkpointpolicy.LegacyArchive)
+		limits.Expanded = min(limits.Expanded, checkpointpolicy.LegacyExpanded)
+		limits.Entries = min(limits.Entries, 100000)
+	}
 	if op == domain.RunnerWorkspaceOperationCheckpointExport || op == domain.RunnerWorkspaceOperationCheckpointUpload {
 		if op == domain.RunnerWorkspaceOperationCheckpointUpload {
-			if info == nil || info.Size <= 0 || info.Size > WorkspaceCheckpointArchiveMaxBytes || len(info.SHA256) != 64 {
+			if info == nil || info.Size <= 0 || info.Size > limits.Archive || len(info.SHA256) != 64 {
 				return nil, fmt.Errorf("invalid checkpoint upload manifest")
 			}
 			if _, err := hex.DecodeString(info.SHA256); err != nil {
@@ -126,10 +154,21 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 		p.pending++
 		p.mu.Unlock()
 		defer func() { p.mu.Lock(); p.pending--; p.mu.Unlock() }()
-		f, err := os.CreateTemp("", "agentflow-checkpoint-")
+		scratch, err := checkpointScratchDirectory()
 		if err != nil {
 			return nil, err
 		}
+		f, err := os.CreateTemp(scratch, "agentflow-checkpoint-")
+		if err != nil {
+			return nil, err
+		}
+		release, err := checkpointpolicy.Acquire(ctx, scratch, limits.Archive, limits)
+		if err != nil {
+			f.Close()
+			removeCheckpointFile(f)
+			return nil, err
+		}
+		defer release()
 		keep := false
 		defer func() {
 			if !keep {
@@ -141,11 +180,16 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 		if _, err = rand.Read(raw); err != nil {
 			return nil, err
 		}
-		item := &checkpointTransfer{runID: req.RunID, root: root, file: f, mode: op, used: time.Now()}
+		budget := limits.Operation
+		if op == domain.RunnerWorkspaceOperationCheckpointUpload {
+			budget = limits.Restore
+		}
+		item := &checkpointTransfer{runID: req.RunID, root: root, file: f, mode: op, used: time.Now(), expires: time.Now().Add(budget)}
 		item.info.ID = hex.EncodeToString(raw)
+		item.info.Protocol, item.info.MaxArchive, item.info.MaxExpanded, item.info.MaxEntries = 2, limits.Archive, limits.Expanded, limits.Entries
 		if op == domain.RunnerWorkspaceOperationCheckpointExport {
 			hash := sha256.New()
-			if err = CreateWorkspaceCheckpointToContext(ctx, root, checkpointContextWriter{ctx, io.MultiWriter(f, hash)}); err != nil {
+			if err = createWorkspaceCheckpointWithLimits(ctx, root, checkpointContextWriter{ctx, checkpointpolicy.Writer(ctx, io.MultiWriter(f, hash), scratch, limits)}, limits); err != nil {
 				return nil, err
 			}
 			stat, err := f.Stat()
@@ -181,6 +225,9 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 		return nil, fmt.Errorf("checkpoint transfer scope mismatch")
 	}
 	item.used = time.Now()
+	transferCtx, stop := context.WithDeadline(ctx, item.expires)
+	defer stop()
+	ctx = transferCtx
 	remove := func() {
 		p.mu.Lock()
 		delete(p.items, info.ID)
@@ -205,6 +252,12 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 		if item.mode != domain.RunnerWorkspaceOperationCheckpointUpload || len(info.Data) == 0 || len(info.Data) > WorkspaceCheckpointChunkBytes || info.Offset != item.offset || int64(len(info.Data)) > item.info.Size-item.offset {
 			return nil, fmt.Errorf("invalid checkpoint chunk offset or size")
 		}
+		limits.Archive, limits.Expanded, limits.Entries = item.info.MaxArchive, item.info.MaxExpanded, item.info.MaxEntries
+		release, err := checkpointpolicy.Acquire(ctx, filepath.Dir(item.file.Name()), int64(len(info.Data)), limits)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		n, err := item.file.WriteAt(info.Data, item.offset)
 		item.offset += int64(n)
 		if err != nil {
@@ -229,7 +282,7 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 		if _, err := item.file.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
-		if err := RestoreWorkspaceCheckpointFrom(root, checkpointContextReader{ctx, item.file}); err != nil {
+		if err := restoreWorkspaceCheckpointWithLimits(ctx, root, checkpointContextReader{ctx, item.file}, checkpointpolicy.Limits{Archive: item.info.MaxArchive, Expanded: item.info.MaxExpanded, Entries: item.info.MaxEntries, MinFree: limits.MinFree, StoreBytes: limits.StoreBytes, Operation: limits.Operation, Restore: limits.Restore, Idle: limits.Idle}); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"restored": true}, nil
@@ -237,8 +290,8 @@ func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domai
 	return nil, fmt.Errorf("unsupported checkpoint transfer operation")
 }
 
-// Checkpoint files are created with os.CreateTemp in the process temp
-// directory. Later lookups are keyed by a client-supplied id, so the path
+// Checkpoint files are created with os.CreateTemp in private Runner scratch
+// (or the legacy process temp directory). Later lookups are keyed by a client-supplied id, so the path
 // recovered from that object is not a deletion path: only a single temp-dir
 // entry with the CreateTemp prefix can be removed, and os.Root keeps the
 // operation inside that directory.
@@ -252,6 +305,13 @@ func removeCheckpointFile(file *os.File) {
 		return
 	}
 	temp, err := filepath.Abs(os.TempDir())
+	if filepath.Dir(name) != temp {
+		scratch, e := checkpointScratchDirectory()
+		if e != nil {
+			return
+		}
+		temp = scratch
+	}
 	if err != nil {
 		return
 	}
@@ -304,4 +364,27 @@ func (r checkpointContextReader) Read(data []byte) (int, error) {
 		return 0, err
 	}
 	return r.reader.Read(data)
+}
+
+// A dedicated Runner scratch directory keeps quota accounting separate from
+// unrelated process temporary files. It is not the platform persistent store.
+func checkpointScratchDirectory() (string, error) {
+	dir := os.Getenv("AGENTFLOW_CHECKPOINT_SCRATCH_DIR")
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "agentflow-checkpoint-transfers")
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("checkpoint scratch must be absolute")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	i, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !i.IsDir() || i.Mode()&os.ModeSymlink != 0 || i.Mode().Perm()&0077 != 0 {
+		return "", fmt.Errorf("checkpoint scratch must be a private directory")
+	}
+	return filepath.Clean(dir), nil
 }
