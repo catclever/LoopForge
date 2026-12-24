@@ -32,6 +32,9 @@ func (r *RunsRepo) SaveWorkspaceCheckpointStream(runID, token string, now time.T
 }
 
 func (r *RunsRepo) OpenWorkspaceCheckpointArchive(runID string) (io.ReadCloser, error) {
+	return r.pinStorageRead(context.Background(), runID, func() (io.ReadCloser, error) { return r.openWorkspaceCheckpointArchive(runID) })
+}
+func (r *RunsRepo) openWorkspaceCheckpointArchive(runID string) (io.ReadCloser, error) {
 	var item WorkspaceCheckpoint
 	if err := r.DB.Omit("archive").Where("run_id = ?", runID).Take(&item).Error; err != nil {
 		return nil, err
