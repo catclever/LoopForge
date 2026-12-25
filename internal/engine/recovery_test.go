@@ -29,6 +29,24 @@ func newRecoveryEngine(t *testing.T) (*Engine, *repo.Store) {
 	return e, s
 }
 
+func TestSharedChildRestoreWithoutOwnerCheckpointDoesNotFakeSuccess(t *testing.T) {
+	e, s := newRecoveryEngine(t)
+	owner := domain.Run{ID: "owner-missing-checkpoint", Status: "failed", WorkspaceHost: "old-host", WorkspaceRoot: "/gone"}
+	child := domain.Run{ID: "child-retry", Status: "queued", ExecutionContext: domain.TelemetryContext{WorkspaceRunID: owner.ID}}
+	if err := s.PutRun(owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRun(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RestoreConversationWorkspaceIfNeeded(context.Background(), workspaceRunID(child)); err != nil {
+		t.Fatalf("owner without checkpoint should remain safely unrecovered: %v", err)
+	}
+	if _, ok := s.WorkspaceCheckpoint(owner.ID); ok {
+		t.Fatal("restore fabricated an owner checkpoint")
+	}
+}
+
 func TestResumeInterruptedRunsResumesOrphansAndSparesGatedRuns(t *testing.T) {
 	t.Parallel()
 	e, s := newRecoveryEngine(t)

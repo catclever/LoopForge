@@ -140,10 +140,16 @@ func sandboxResourcesFromSnapshot(snapshot *domain.RunnerSandboxSpec) runtime.Sa
 }
 
 func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, profile domain.SandboxProfile, requirements runtime.SandboxRequirements, onWorkspaceBusy ...func()) (*runEnvironment, bool, error) {
-	needsRestore := !run.WorkspaceCleanedAt.IsZero()
-	if !needsRestore && !sharesWorkspace(run) && e.defaultExecutionRunner(run) == "" {
-		if _, saved := e.repo.WorkspaceCheckpoint(run.ID); saved {
-			_, err := os.Stat(e.sandboxes.RunWorkspace(run.ID))
+	restoreRun := run
+	if sharesWorkspace(run) {
+		if owner, ok := e.repo.RunState(workspaceRunID(run)); ok {
+			restoreRun = owner
+		}
+	}
+	needsRestore := !restoreRun.WorkspaceCleanedAt.IsZero()
+	if !needsRestore && e.defaultExecutionRunner(restoreRun) == "" {
+		if checkpoint, saved := e.repo.WorkspaceCheckpoint(restoreRun.ID); saved && checkpoint.SavedAt != nil {
+			_, err := os.Stat(e.sandboxes.RunWorkspace(restoreRun.ID))
 			needsRestore = os.IsNotExist(err)
 		}
 	}
@@ -152,7 +158,7 @@ func (e *Engine) acquireRunEnvironment(ctx context.Context, run domain.Run, prof
 		if len(onWorkspaceBusy) > 0 {
 			onBusy = onWorkspaceBusy[0]
 		}
-		if err := e.restoreCheckpointForExecution(ctx, run, onBusy); err != nil {
+		if err := e.restoreCheckpointForExecution(ctx, restoreRun, onBusy); err != nil {
 			return nil, false, err
 		}
 	}
