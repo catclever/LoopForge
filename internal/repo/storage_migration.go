@@ -407,7 +407,7 @@ func (r *RunsRepo) migrateStorageEntry(ctx context.Context, e StorageEntry, opt 
 		if !e.Retained {
 			var res *gorm.DB
 			if e.Kind == "checkpoint" {
-				res = tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND storage_generation = ?", e.RunID, e.Generation).Updates(map[string]any{"storage_object_id": object.ID, "storage_generation": e.Generation + 1})
+				res = tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND storage_generation = ?", e.RunID, e.Generation).Updates(map[string]any{"storage_object_id": object.ID, "storage_generation": e.Generation + 1, "archive_chunks": 0})
 			} else {
 				res = tx.Model(&runArtifactBlobRow{}).Where("run_id = ? AND id = ? AND storage_generation = ?", e.RunID, e.ArtifactID, e.Generation).Updates(map[string]any{"storage_object_id": object.ID, "storage_generation": e.Generation + 1})
 			}

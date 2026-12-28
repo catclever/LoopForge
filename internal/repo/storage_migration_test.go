@@ -60,6 +60,10 @@ func TestStorageMigrationDryRunCopyVerifyAndExplicitPurge(t *testing.T) {
 			if err != nil || !bytes.Equal(got, archive) {
 				t.Fatal("bytes not identical", err)
 			}
+			published, _ := s.WorkspaceCheckpoint(id)
+			if published.ArchiveChunks != 0 {
+				t.Fatal("external manifest retained SQL chunk count")
+			}
 			_, reader, err := s.OpenArtifactBlob(t.Context(), id, "legacy")
 			if err != nil {
 				t.Fatal(err)
