@@ -19,10 +19,12 @@ var ErrCheckpointExpired = errors.New("工作区快照已按保留策略过期�
 const expiredCheckpoint = "expired"
 
 func (c WorkspaceCheckpoint) RunnerLocal() bool {
-	return strings.HasPrefix(c.ArchiveID, "rc1")
+	return c.StorageObjectID == "" && strings.HasPrefix(c.ArchiveID, "rc1")
 }
 
-func (c WorkspaceCheckpoint) Expired() bool { return c.ArchiveID == expiredCheckpoint }
+func (c WorkspaceCheckpoint) Expired() bool {
+	return c.StorageObjectID == "" && c.ArchiveID == expiredCheckpoint
+}
 
 // Publish only after the Runner has fsynced an immutable generation. Lock the
 // machine against deregistration and fence the manifest with the save lease.
@@ -47,7 +49,7 @@ func (r *RunsRepo) PublishRunnerCheckpoint(runID, runnerID, token string, receip
 		if json.Unmarshal(row.ExecutionContext, &target) != nil || target.ExecutionMode != domain.ExecutionModeRunner || target.ExecutionRunnerID != runnerID {
 			return ErrWorkspaceInUse
 		}
-		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).
+		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND lease_until > ?", runID, token, time.Now().UTC()).Where("storage_object_id IS NULL OR storage_object_id = ?", "").
 			Updates(map[string]any{"archive": nil, "archive_id": receipt.LocalKey, "archive_bytes": receipt.Size, "archive_chunks": 0,
 				"sha256": receipt.SHA256, "saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil})
 		if result.Error != nil {
@@ -74,7 +76,7 @@ func (r *RunsRepo) RunnerCheckpointGarbage(ctx context.Context, runnerID string,
 		ids = append(ids, c.RunID)
 	}
 	var rows []WorkspaceCheckpoint
-	if err := r.DB.WithContext(ctx).Select("run_id, archive_id, lease_until, last_used_at, saved_at, follow_up").Where("run_id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := r.DB.WithContext(ctx).Select("run_id, archive_id, storage_object_id, lease_until, last_used_at, saved_at, follow_up").Where("run_id IN ?", ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	active := make(map[string]WorkspaceCheckpoint, len(rows))
@@ -87,7 +89,7 @@ func (r *RunsRepo) RunnerCheckpointGarbage(ctx context.Context, runnerID string,
 		if exists && row.LeaseUntil != nil && row.LeaseUntil.After(now) {
 			continue
 		}
-		if !exists || row.ArchiveID != c.Key {
+		if !exists || row.StorageObjectID != "" || row.ArchiveID != c.Key {
 			garbage = append(garbage, c.Key)
 			continue
 		}
@@ -129,7 +131,7 @@ func (r *RunsRepo) expireRunnerCheckpoint(ctx context.Context, c domain.RunnerCh
 		if err := tx.Model(&assistantSessionRow{}).Where("id = ?", RunAssistantSessionID(c.RunID)).Count(&count).Error; err != nil || count > 0 {
 			return err
 		}
-		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND archive_id = ? AND saved_at < ? AND last_used_at < ?", c.RunID, c.Key, cutoff, cutoff).
+		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND archive_id = ? AND saved_at < ? AND last_used_at < ?", c.RunID, c.Key, cutoff, cutoff).Where("storage_object_id IS NULL OR storage_object_id = ?", "").
 			Where("follow_up = ? AND (lease_until IS NULL OR lease_until <= ?) AND save_retry_at IS NULL AND (error IS NULL OR error = '')", false, now).
 			Updates(map[string]any{"archive_id": expiredCheckpoint, "archive_bytes": 0, "sha256": "", "error": ErrCheckpointExpired.Error()})
 		expired = result.RowsAffected == 1

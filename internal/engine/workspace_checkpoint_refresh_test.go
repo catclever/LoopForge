@@ -33,7 +33,7 @@ func finishCheckpointTurn(t *testing.T, e *Engine, id string, async bool) repo.W
 		t.Fatal(err)
 	}
 	m, ok := e.repo.WorkspaceCheckpoint(id)
-	if !ok || m.SavedAt == nil || m.SavedAt.Before(m.LastUsedAt) || m.SHA256 == "" || m.ArchiveID == "" || m.LeaseToken != "" || m.Error != "" || m.SaveFailures != 0 || m.SaveRetryAt != nil {
+	if !ok || m.SavedAt == nil || m.SavedAt.Before(m.LastUsedAt) || m.SHA256 == "" || (m.ArchiveID == "" && m.StorageObjectID == "") || m.LeaseToken != "" || m.Error != "" || m.SaveFailures != 0 || m.SaveRetryAt != nil {
 		t.Fatalf("unexpected save state: %+v", m)
 	}
 	if _, err := e.repo.WorkspaceCheckpointArchive(id); err != nil {
@@ -53,7 +53,7 @@ func TestWorkspaceCheckpointRepeatTurnReusesVerifiedChunks(t *testing.T) {
 	}
 	for _, async := range []bool{false, true} {
 		m := finishCheckpointTurn(t, e, id, async)
-		if m.ArchiveID != orig.ArchiveID || m.SHA256 != orig.SHA256 || !m.SavedAt.After(old) {
+		if m.ArchiveID != orig.ArchiveID || m.StorageObjectID != orig.StorageObjectID || m.SHA256 != orig.SHA256 || !m.SavedAt.After(old) {
 			t.Fatalf("unchanged archive replaced or not refreshed: %+v", m)
 		}
 	}
@@ -61,7 +61,7 @@ func TestWorkspaceCheckpointRepeatTurnReusesVerifiedChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := finishCheckpointTurn(t, e, id, true)
-	if changed.ArchiveID == orig.ArchiveID || changed.SHA256 == orig.SHA256 {
+	if changed.StorageObjectID == orig.StorageObjectID || changed.SHA256 == orig.SHA256 {
 		t.Fatal("changed content was not published")
 	}
 }
@@ -70,14 +70,21 @@ func TestWorkspaceCheckpointRepeatTurnRepairsCorruptArchive(t *testing.T) {
 	t.Parallel()
 	e, id := checkpointFixture(t)
 	orig := finishCheckpointTurn(t, e, id, false)
-	if err := e.repo.DB.Table("run_workspace_checkpoint_chunks").Where("run_id = ? AND archive_id = ?", id, orig.ArchiveID).Update("data", []byte("corrupt")).Error; err != nil {
+	tmp, err := e.repo.CreateWorkspaceCheckpointTempFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(tmp.Name())
+	tmp.Close()
+	os.Remove(tmp.Name())
+	if err := os.WriteFile(filepath.Join(dir, orig.StorageObjectID+".tar.gz"), []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.repo.WorkspaceCheckpointArchive(id); err == nil {
 		t.Fatal("expected broken archive")
 	}
 	fixed := finishCheckpointTurn(t, e, id, false)
-	if fixed.ArchiveID == orig.ArchiveID || fixed.SHA256 != orig.SHA256 {
+	if fixed.StorageObjectID == orig.StorageObjectID || fixed.SHA256 != orig.SHA256 {
 		t.Fatal("reused corrupt chunks")
 	}
 }

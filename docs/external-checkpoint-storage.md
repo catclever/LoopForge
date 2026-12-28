@@ -89,7 +89,7 @@ reclamation belong to later PRs.
 
 ## Schema and backups
 
-`migrations/057_external_storage_metadata.sql` is additive and rerunnable: it adds
+`migrations/061_external_storage_metadata.sql` is additive and rerunnable: it adds
 nullable object references and generation counters, plus metadata-only object,
 job and store-identity tables. Normal incremental GORM DDL also adds missing
 columns/tables/indexes; neither path drops old columns/tables or rewrites legacy

@@ -483,3 +483,26 @@ func TestExternalStorageAdditiveSchemaPreservesLegacyPayload(t *testing.T) {
 		t.Fatal("startup registered storage implicitly", registrations, err)
 	}
 }
+
+func TestExternalPublicationReplacesRunnerLocalAndExpiredLocator(t *testing.T) {
+	for _, locator := range []string{domain.NewRunnerCheckpointKey("runner"), expiredCheckpoint} {
+		t.Run(locator, func(t *testing.T) {
+			s, id, token := externalTestRun(t)
+			now := time.Now().UTC()
+			if err := s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", id).Updates(map[string]any{"archive_id": locator, "saved_at": now, "sha256": strings.Repeat("0", 64), "archive_bytes": 10}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveWorkspaceCheckpoint(id, token, now, []byte("external replacement")); err != nil {
+				t.Fatal(err)
+			}
+			meta, _ := s.WorkspaceCheckpoint(id)
+			if meta.RunnerLocal() || meta.Expired() || meta.ArchiveID != "" || meta.StorageObjectID == "" {
+				t.Fatal(meta)
+			}
+			data, err := s.WorkspaceCheckpointArchive(id)
+			if err != nil || string(data) != "external replacement" {
+				t.Fatal(string(data), err)
+			}
+		})
+	}
+}

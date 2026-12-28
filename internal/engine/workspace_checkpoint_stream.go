@@ -51,7 +51,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	}
 	digest := sha256.New()
 	var destination io.Writer = file
-	if previous != nil || published.ArchiveID != "" {
+	if previous != nil || published.ArchiveID != "" || published.StorageObjectID != "" {
 		destination = io.MultiWriter(file, digest)
 	}
 	runner := e.defaultExecutionRunner(run) != ""
@@ -112,7 +112,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	// first, and repair a missing/corrupt archive via normal publication.
 	// A disabled or older Runner must migrate even identical local bytes
 	// to platform file storage before the machine can be retired.
-	if !published.RunnerLocal() && published.ArchiveID != "" && published.LeaseToken == token && published.SavedAt != nil &&
+	if !published.RunnerLocal() && (published.ArchiveID != "" || published.StorageObjectID != "") && published.LeaseToken == token && published.SavedAt != nil &&
 		hex.EncodeToString(digest.Sum(nil)) == published.SHA256 && e.verifyStoredCheckpoint(ctx, run.ID) == nil {
 		if err := ctx.Err(); err != nil {
 			return err

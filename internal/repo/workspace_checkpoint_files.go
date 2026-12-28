@@ -91,7 +91,7 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 			return ErrWorkspaceInUse
 		}
 		// Preserve the legacy source metadata alongside the retained SQL bytes.
-		if current.StorageObjectID == "" && current.SavedAt != nil {
+		if current.StorageObjectID == "" && current.SavedAt != nil && !current.RunnerLocal() && !current.Expired() {
 			if err := tx.Model(&storageJobRow{}).Where("id = ?", object.ID).Updates(map[string]any{
 				"source_archive_id": current.ArchiveID, "source_sha256": current.SHA256,
 				"source_bytes": current.ArchiveBytes, "source_chunks": current.ArchiveChunks,
@@ -99,11 +99,17 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 				return err
 			}
 		}
-		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND storage_generation = ?", runID, token, before.StorageGeneration).Updates(map[string]any{
+		values := map[string]any{
 			"storage_object_id": object.ID, "storage_generation": before.StorageGeneration + 1,
 			"archive_bytes": object.CompressedBytes, "archive_chunks": 0, "sha256": object.SHA256,
 			"saved_at": savedAt, "error": "", "save_failures": 0, "save_retry_at": nil,
-		})
+		}
+		// Local/expired IDs are not SQL payload generations. Retire that
+		// locator only after the external file has been durably published.
+		if current.RunnerLocal() || current.Expired() {
+			values["archive_id"] = ""
+		}
+		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND storage_generation = ?", runID, token, before.StorageGeneration).Updates(values)
 		if result.Error != nil {
 			return result.Error
 		}

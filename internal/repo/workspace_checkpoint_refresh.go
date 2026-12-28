@@ -7,16 +7,20 @@ import (
 )
 
 // RefreshVerifiedWorkspaceCheckpoint records a fresh export whose bytes
-// matched a verified, published chunk archive. Do not use this for a reclaim
+// matched a verified, published SQL or external archive. Do not use this for a reclaim
 // retry: in that case the original publication time must be preserved.
 func (r *RunsRepo) RefreshVerifiedWorkspaceCheckpoint(item WorkspaceCheckpoint, now time.Time) error {
-	if item.LeaseToken == "" || item.ArchiveID == "" || item.SHA256 == "" || item.SavedAt == nil {
+	if item.LeaseToken == "" || (item.ArchiveID == "" && item.StorageObjectID == "") || item.SHA256 == "" || item.SavedAt == nil {
 		return ErrWorkspaceInUse
 	}
 	match := func(db *gorm.DB) *gorm.DB {
-		return db.Model(&WorkspaceCheckpoint{}).
+		q := db.Model(&WorkspaceCheckpoint{}).
 			Where("run_id = ? AND lease_token = ? AND lease_until > ?", item.RunID, item.LeaseToken, now).
-			Where("archive_id = ? AND sha256 = ? AND saved_at IS NOT NULL", item.ArchiveID, item.SHA256)
+			Where("archive_id = ? AND sha256 = ? AND saved_at IS NOT NULL", item.ArchiveID, item.SHA256).Where("storage_generation = ?", item.StorageGeneration)
+		if item.StorageObjectID == "" {
+			return q.Where("storage_object_id IS NULL OR storage_object_id = ?", "")
+		}
+		return q.Where("storage_object_id = ?", item.StorageObjectID)
 	}
 	result := match(r.DB).Updates(map[string]any{"saved_at": now, "error": "", "save_failures": 0, "save_retry_at": nil})
 	if result.Error != nil {
