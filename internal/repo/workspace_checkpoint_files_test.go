@@ -506,3 +506,22 @@ func TestExternalPublicationReplacesRunnerLocalAndExpiredLocator(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalRefreshSupportsLegacyNullableArchiveID(t *testing.T) {
+	s, id, token := externalTestRun(t)
+	if err := s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("archive_id", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkspaceCheckpoint(id, token, time.Now().UTC(), []byte("legacy nullable locator")); err != nil {
+		t.Fatal(err)
+	}
+	cp, _ := s.WorkspaceCheckpoint(id)
+	if err := s.RefreshVerifiedWorkspaceCheckpoint(cp, time.Now().UTC()); err != nil {
+		t.Fatal("valid external refresh rejected legacy NULL archive_id", err)
+	}
+	stale := cp
+	stale.StorageGeneration++
+	if err := s.RefreshVerifiedWorkspaceCheckpoint(stale, time.Now().UTC()); !errors.Is(err, ErrWorkspaceInUse) {
+		t.Fatal("stale refresh accepted", err)
+	}
+}

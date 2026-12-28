@@ -16,7 +16,12 @@ func (r *RunsRepo) RefreshVerifiedWorkspaceCheckpoint(item WorkspaceCheckpoint, 
 	match := func(db *gorm.DB) *gorm.DB {
 		q := db.Model(&WorkspaceCheckpoint{}).
 			Where("run_id = ? AND lease_token = ? AND lease_until > ?", item.RunID, item.LeaseToken, now).
-			Where("archive_id = ? AND sha256 = ? AND saved_at IS NOT NULL", item.ArchiveID, item.SHA256).Where("storage_generation = ?", item.StorageGeneration)
+			Where("sha256 = ? AND saved_at IS NOT NULL", item.SHA256).Where("storage_generation = ?", item.StorageGeneration)
+		if item.ArchiveID == "" {
+			q = q.Where("archive_id IS NULL OR archive_id = ?", "")
+		} else {
+			q = q.Where("archive_id = ?", item.ArchiveID)
+		}
 		if item.StorageObjectID == "" {
 			return q.Where("storage_object_id IS NULL OR storage_object_id = ?", "")
 		}
