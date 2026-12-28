@@ -1,7 +1,7 @@
 # Manual storage migration and legacy retirement
 
 Depends on PR1 external storage. Deploy all writers on this version, apply the
-additive schema (058, or platform incremental DDL), and keep the original
+additive schema (062, or platform incremental DDL), and keep the original
 store marker and paired backups. `agentflow-storage` connects without DDL,
 seed, schedulers or automatic migration. No command runs on service startup.
 
@@ -66,3 +66,5 @@ or physical InnoDB/binlog shrinkage. Rolling back to a file-aware PR1 binary kee
 objects readable. An original SQL-only binary is not a safe rollback after
 publication/purge. Migration of malformed/orphaned data is deliberately refused
 for manual investigation; never rewrite checksums just to make a copy pass.
+
+Runner-local and expired checkpoints from v0.4.7 are not SQL payload sources. Inventory excludes them; applying an old/forged SQL plan against such a manifest fails closed. Restore old Runner-local checkpoints through the original Runner; no automatic conversion is performed by maintenance.

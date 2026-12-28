@@ -115,7 +115,7 @@ func (r *RunsRepo) StorageInventory(ctx context.Context, run string, limit int) 
 		}
 	}
 	for _, cp := range checkpoints {
-		if cp.SavedAt == nil || cp.SHA256 == "" {
+		if cp.SavedAt == nil || cp.SHA256 == "" || cp.RunnerLocal() || cp.Expired() {
 			continue
 		}
 		size, err := storageCheckpointBytes(r.DB, cp)
@@ -198,6 +198,9 @@ func (r *RunsRepo) validateStorageEntry(tx *gorm.DB, e StorageEntry) error {
 		var cp WorkspaceCheckpoint
 		if err := tx.Omit("archive").Where("run_id = ?", e.RunID).Take(&cp).Error; err != nil {
 			return err
+		}
+		if cp.RunnerLocal() || cp.Expired() {
+			return fmt.Errorf("Runner-local/expired checkpoint is not a SQL or platform-file source")
 		}
 		if e.Retained {
 			var n int64

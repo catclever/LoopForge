@@ -176,3 +176,31 @@ func TestStorageMaintenanceFencesWritersAndExpiredReaders(t *testing.T) {
 		t.Fatal("cancel ignored")
 	}
 }
+
+func TestStorageMigrationExcludesRunnerLocalAndExpired(t *testing.T) {
+	for _, locator := range []string{"rc1legacy-local", expiredCheckpoint} {
+		t.Run(locator, func(t *testing.T) {
+			s, id, plan, _ := migrationFixture(t, false)
+			if err := s.DB.Model(&WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("archive_id", locator).Error; err != nil {
+				t.Fatal(err)
+			}
+			inventory, err := s.StorageInventory(t.Context(), id, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range inventory.Entries {
+				if entry.Kind == "checkpoint" {
+					t.Fatal("local checkpoint treated as SQL", entry)
+				}
+			}
+			for i := range plan.Entries {
+				if plan.Entries[i].Kind == "checkpoint" {
+					plan.Entries[i].ArchiveID = locator
+				}
+			}
+			if _, err := s.StorageMigrate(t.Context(), plan, StorageOptions{Apply: true, Batch: 10}); err == nil {
+				t.Fatal("unsupported source migrated")
+			}
+		})
+	}
+}
