@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,8 +89,33 @@ func testRunnerCheckpointRoundTrip(t *testing.T, s *repo.Store) {
 	}
 	check(save())
 	old := manifest()
-	if old.RunnerLocal() || old.ArchiveChunks != 2 || payload < len(original) {
+	if old.RunnerLocal() || old.StorageObjectID == "" || old.ArchiveChunks != 0 || payload < len(original) {
 		t.Fatalf("legacy save: %+v, payload=%d", old, payload)
+	}
+	// The file-write engine no longer requests new local receipts. Exercise
+	// persisted pre-upgrade local generations explicitly through their retained
+	// Runner RPC/repository protocol, then restore through the real engine.
+	check(s.DB.Model(&repo.WorkspaceCheckpoint{}).Where("run_id = ?", id).Update("storage_object_id", nil).Error)
+	save = func() error {
+		token, err := e.BeginConversationWorkspaceUse(id)
+		if err != nil {
+			return err
+		}
+		defer func() { check(s.FinishWorkspaceUse(id, token, time.Now().UTC(), nil, "")) }()
+		prior, _ := s.WorkspaceCheckpoint(id)
+		offer := &domain.WorkspaceCheckpointTransfer{LocalKey: domain.NewRunnerCheckpointKey(owner)}
+		if prior.RunnerLocal() {
+			offer.PreviousKey, offer.Size, offer.SHA256 = prior.ArchiveID, prior.ArchiveBytes, prior.SHA256
+		}
+		response := d.readRunnerWorkspace(ctx, domain.RunnerWorkspaceRequest{RunID: id, RunStatus: "succeeded", WorkspaceLayout: domain.RunnerWorkspaceLayoutShared, Operation: domain.RunnerWorkspaceOperationCheckpointExport, CheckpointTransfer: offer})
+		if response.Error != "" || response.Status >= 400 {
+			return fmt.Errorf("local checkpoint: %s", response.Error)
+		}
+		var receipt domain.WorkspaceCheckpointTransfer
+		if err = json.Unmarshal(response.Payload, &receipt); err != nil {
+			return err
+		}
+		return s.PublishRunnerCheckpoint(id, owner, token, receipt, time.Now().UTC())
 	}
 	legacy = false
 	payload = 0
