@@ -11,7 +11,7 @@ supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 
 - worktree：`/workspace/catclever/LoopForge-artifact-edit`
 - 分支：`feat/artifact-edit-workspace`，基于 PR1 `1d244208`
-- 最新提交：本轮提交后填写
+- 最新提交：`ac78c4e5 fix: avoid artifact route wildcard conflict`
 
 ## 数据模型
 
