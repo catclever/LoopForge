@@ -28,6 +28,52 @@ type storageReclaimRow struct {
 
 func (storageReclaimRow) TableName() string { return "run_storage_reclaims" }
 
+func artifactHistoryTableAvailable(db *gorm.DB) bool {
+	return db.Migrator().HasTable("run_artifact_history")
+}
+
+func artifactBlobHistoryHeld(tx *gorm.DB, runID, blobID string) (bool, error) {
+	if blobID == "" || !artifactHistoryTableAvailable(tx) {
+		return false, nil
+	}
+	var n int64
+	err := tx.Table("run_artifact_history").Where("run_id = ? AND blob_id = ?", runID, blobID).Count(&n).Error
+	return n > 0, err
+}
+
+func artifactObjectHistoryHeld(tx *gorm.DB, runID, objectID string) (bool, error) {
+	if objectID == "" || !artifactHistoryTableAvailable(tx) {
+		return false, nil
+	}
+	var ids []string
+	if err := tx.Model(&runArtifactBlobRow{}).Where("run_id = ? AND storage_object_id = ?", runID, objectID).Pluck("id", &ids).Error; err != nil {
+		return false, err
+	}
+	if len(ids) == 0 {
+		return false, nil
+	}
+	var n int64
+	err := tx.Table("run_artifact_history").Where("run_id = ? AND blob_id IN ?", runID, ids).Count(&n).Error
+	return n > 0, err
+}
+
+func (r *RunsRepo) reclaimArtifactHistoryGuard(tx *gorm.DB, e StorageEntry) error {
+	if e.Kind != "artifact" {
+		return nil
+	}
+	held, err := artifactBlobHistoryHeld(tx, e.RunID, e.ArtifactID)
+	if e.ObjectID != "" {
+		held, err = artifactObjectHistoryHeld(tx, e.RunID, e.ObjectID)
+	}
+	if err != nil {
+		return err
+	}
+	if held {
+		return fmt.Errorf("artifact blob %s is referenced by run_artifact_history: %w", e.ArtifactID, ErrStorageBusy)
+	}
+	return nil
+}
+
 // Reclaim planning does not acquire leases or mutate the database. The reviewed
 // plan can be narrowed to selected entries; apply revalidates every fingerprint.
 func (r *RunsRepo) StorageReclaimPlan(ctx context.Context, run string, limit int) (StoragePlan, error) {
@@ -64,6 +110,9 @@ func (r *RunsRepo) reclaimStorageEntry(ctx context.Context, planID string, e Sto
 			if err := r.validateStorageEntry(tx, e); err != nil {
 				return err
 			}
+			if err := r.reclaimArtifactHistoryGuard(tx, e); err != nil {
+				return err
+			}
 			now, err := storageClock(tx)
 			if err != nil {
 				return err
@@ -83,6 +132,9 @@ func (r *RunsRepo) reclaimStorageEntry(ctx context.Context, planID string, e Sto
 			}
 
 			if e.ObjectID != "" {
+				if err := r.reclaimArtifactHistoryGuard(tx, e); err != nil {
+					return err
+				}
 				// Only this exact current manifest may reference the object. Another
 				// manifest, backup/transfer hold, or foreign object prevents deletion.
 				var a, b int64
@@ -151,6 +203,14 @@ func (r *RunsRepo) reclaimStorageEntry(ctx context.Context, planID string, e Sto
 		if err := guard.check(ctx); err != nil {
 			return err
 		}
+		// Recheck immediately before unlink as well as before marking. This
+		// covers a retry after a marked receipt and a history row committed
+		// while the filesystem operation was interrupted.
+		if err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			return r.reclaimArtifactHistoryGuard(tx, e)
+		}); err != nil {
+			return err
+		}
 		root, err := r.openStorageRoot()
 		if err != nil {
 			return err
@@ -180,6 +240,11 @@ func (r *RunsRepo) reclaimStorageEntry(ctx context.Context, planID string, e Sto
 			if err := syncStorageDirectory(root); err != nil {
 				return err
 			}
+		}
+	}
+	if e.Kind == "artifact" {
+		if err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return r.reclaimArtifactHistoryGuard(tx, e) }); err != nil {
+			return err
 		}
 	}
 	return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
