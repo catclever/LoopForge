@@ -11,7 +11,7 @@ supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 
 - worktree：`/workspace/catclever/LoopForge-artifact-edit`
 - 分支：`feat/artifact-edit-workspace`，基于 PR1 `1d244208`
-- 最新提交：待本轮提交后填写（当前工作树包含本轮修正）
+- 最新提交：`ca119e4e fix: restore artifact file atomically on transaction failure`
 
 ## 数据模型
 
