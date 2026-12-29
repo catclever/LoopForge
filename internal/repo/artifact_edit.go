@@ -85,6 +85,7 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 	}
 	target, err := safeArtifactPath(run.WorkspaceRoot, row.RepositoryDir, row.Path)
 	if err != nil {
+		_ = restoreArtifactFile(target, old, st.Mode())
 		return domain.Artifact{}, ArtifactVersion{}, err
 	}
 	old, err := os.ReadFile(target)
@@ -168,6 +169,28 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 	row.MediaType = mediaType
 	row.BlobID = newBlobID
 	return artifactFromRow(row, true), toArtifactVersion(hist), nil
+}
+
+func restoreArtifactFile(target string, content []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".artifact-restore-")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err = tmp.Chmod(mode); err == nil {
+		_, err = tmp.Write(content)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name, target)
 }
 
 func toArtifactVersion(v runArtifactVersionRow) ArtifactVersion {
