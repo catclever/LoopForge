@@ -85,7 +85,6 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 	}
 	target, err := safeArtifactPath(run.WorkspaceRoot, row.RepositoryDir, row.Path)
 	if err != nil {
-		_ = restoreArtifactFile(target, old, st.Mode())
 		return domain.Artifact{}, ArtifactVersion{}, err
 	}
 	old, err := os.ReadFile(target)
@@ -161,6 +160,7 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 		return os.Rename(tmpName, target)
 	})
 	if err != nil {
+		_ = restoreArtifactFile(target, old, st.Mode())
 		return domain.Artifact{}, ArtifactVersion{}, err
 	}
 	row.Content = content
