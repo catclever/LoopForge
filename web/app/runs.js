@@ -3984,11 +3984,28 @@ function openRunEvalTarget(target,id){
 }
 
 let artifactPreviewRequest;
+let artifactEditState=null;
+function artifactEditReason(artifact){
+  const type=String(artifact?.mediaType||'').split(';')[0].trim().toLowerCase();
+  const path=String(artifact?.path||artifact?.name||'').toLowerCase();
+  const editable=type==='text/markdown'||type==='application/json'||type==='text/plain'||/\.(md|markdown|json|txt)$/.test(path);
+  if(!editable||isHTMLArtifact(artifact))return '此类型暂不支持编辑，仅可预览或下载。';
+  if(artifact?.canEdit===false||artifact?.can_edit===false)return artifact.editBlockReason||artifact.edit_block_reason||'当前账号没有编辑权限。';
+  if(artifact?.workspaceAvailable===false||artifact?.workspace_available===false)return '工作区不可用，请先恢复工作区或 checkpoint。';
+  if((artifact?.size||artifact?.sizeBytes||artifact?.size_bytes||0)>ARTIFACT_PREVIEW_MAX_BYTES)return '内容超过 5 MiB 编辑上限，请下载后查看。';
+  return '';
+}
+function confirmArtifactEditLeave(){
+  if(!artifactEditState?.dirty)return true;
+  return window.confirm('当前有未保存修改，确定放弃并离开编辑吗？');
+}
 function bindArtifactPreview(){
   const modal=$('#artifactModal');
-  modal.querySelector('.artifact-close').onclick=()=>modal.close();
+  modal.querySelector('.artifact-close').onclick=()=>{if(confirmArtifactEditLeave())modal.close()};
+  modal.addEventListener('cancel',e=>{if(!confirmArtifactEditLeave())e.preventDefault()});
   modal.addEventListener('close',()=>{
     if(modal.open)return;
+    artifactEditState=null;
     artifactPreviewRequest?.abort();
     $('#artifactToastContainer').replaceChildren();
   });
@@ -4128,6 +4145,8 @@ function downloadArtifactFile(url,artifact){
   a.remove();
 }
 async function previewArtifact(run,artifactId,opener){
+  if(!confirmArtifactEditLeave())return;
+  artifactEditState=null;
   const artifact=(run.artifacts||[]).find(a=>a.id===artifactId);
   if(!artifact)return;
   const host=$('#artifactPreview');
@@ -4169,7 +4188,7 @@ async function previewArtifact(run,artifactId,opener){
       })[res.status];
       throw new Error(String(details?.error||reason||`HTTP ${res.status}`));
     }
-    const content=await res.text();
+    let content=await res.text();
     if(signal.aborted)return;
     if(artifactLooksBinary(content)){renderDownloadOnly('无法按文本显示，请下载后查看。');return}
     const isHtml=declaredHtml||isHTMLArtifact(artifact, content);
@@ -4183,6 +4202,10 @@ async function previewArtifact(run,artifactId,opener){
       iconEl.classList.toggle('is-html',isHtml);
     }
     let viewMode=canPreview?'preview':'source';
+    let editing=false;
+    let draft=content;
+    artifactEditState={dirty:false};
+    const editReason=artifactEditReason(artifact);
     let viewport='desktop';
 
     function renderModal(){
@@ -4201,7 +4224,9 @@ async function previewArtifact(run,artifactId,opener){
           <button type="button" class="button quiet small${viewport==='mobile'?' is-active':''}" data-vp="mobile">手机</button>
         </div>
       `:'';
-      const bodyHTML=isHtml&&viewMode==='preview'
+      const bodyHTML=editing
+        ? `<div class="artifact-body artifact-edit-body"><textarea class="artifact-edit-textarea" data-artifact-editor aria-label="编辑产物内容">${escapeHTML(draft)}</textarea></div>`
+        : isHtml&&viewMode==='preview'
         ? `<div class="artifact-body is-html-preview"><div class="req-proto-stage is-${viewport}"><iframe class="req-proto-frame artifact-html-preview" data-artifact-html title="${escapeHTML(artifact.name||artifact.path||lfT('HTML 交付物预览','HTML deliverable preview'))}"></iframe></div></div>`
         : (isMd&&viewMode==='preview'
           ? `<div class="artifact-body"><div class="markdown-body">${previewHTML}</div>${footerHTML}</div>`
@@ -4217,6 +4242,9 @@ async function previewArtifact(run,artifactId,opener){
             </div>
           </div>
           <div class="artifact-toolbar-right">
+            ${!editing&&!editReason?`<button type="button" class="button ghost small" data-edit-artifact>编辑</button>`:''}
+            ${editing?'<button type="button" class="button ghost small" data-cancel-artifact-edit>取消</button><button type="button" class="button primary small" data-save-artifact-edit>保存</button>':''}
+            ${!editing&&editReason?`<span class="artifact-edit-readonly" role="note">${escapeHTML(editReason)}</span>`:''}
             <button type="button" class="button ghost small" data-copy-artifact>📋 复制内容</button>
             <button type="button" class="button ghost small" data-download-artifact>⬇ 下载文件</button>
           </div>
@@ -4255,6 +4283,31 @@ async function previewArtifact(run,artifactId,opener){
           renderModal();
           host.querySelector('.artifact-mode-btn.active').focus();
         };
+      });
+
+      const editor=host.querySelector('[data-artifact-editor]');
+      if(editor){
+        editor.oninput=()=>{draft=editor.value; artifactEditState.dirty=draft!==content};
+        editor.focus();
+      }
+      host.querySelector('[data-edit-artifact]')?.addEventListener('click',()=>{editing=true;viewMode='source';renderModal()});
+      host.querySelector('[data-cancel-artifact-edit]')?.addEventListener('click',()=>{if(!confirmArtifactEditLeave())return; editing=false;draft=content;artifactEditState.dirty=false;renderModal()});
+      host.querySelector('[data-save-artifact-edit]')?.addEventListener('click',async btn=>{
+        const text=host.querySelector('[data-artifact-editor]')?.value??draft;
+        btn.disabled=true;
+        try{
+          const saved=await api(`/api/runs/${encodeURIComponent(run.id)}/artifact-edit/${encodeURIComponent(artifact.id)}/content`,{method:'PUT',body:JSON.stringify({base_sha256:artifact.sha256||artifact.currentSha256||artifact.current_sha256||'',content:text})});
+          const fresh=saved?.artifact||saved;
+          if(!fresh)throw new Error('保存响应缺少 artifact');
+          Object.assign(artifact,fresh); content=text; draft=text; editing=false; artifactEditState.dirty=false;
+          const warning=saved?.message||saved?.gate_warning||saved?.gateWarning;
+          renderModal();
+          toast(`已写入工作区，仅影响之后新启动的下游节点${warning?`；${warning}`:''}`,'ok');
+        }catch(error){
+          artifactEditState.dirty=true;
+          toast(error?.status===409||/409|conflict|冲突/i.test(error?.message||'')?'保存冲突：当前版本已变化，请保留内容并重新打开后处理。':`保存失败：${error.message||error}`,'err');
+          btn.disabled=false;
+        }
       });
 
       host.querySelector('[data-copy-artifact]').onclick=()=>copyText(viewMode==='preview'&&isMd&&artReads.length?formatRunTextForCopy(content,artSummary,true):content, '产物内容已复制到剪贴板');
