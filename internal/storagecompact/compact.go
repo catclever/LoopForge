@@ -39,7 +39,7 @@ func Validate(o Options, actualDatabase string, freeBytes uint64, estimated uint
 	if strings.TrimSpace(o.ExpectedDatabase) == "" || actualDatabase != o.ExpectedDatabase {
 		return errors.New("database identity check failed")
 	}
-	if freeBytes < estimated+o.MinFreeBytes {
+	if estimated > ^uint64(0)-o.MinFreeBytes || freeBytes < estimated+o.MinFreeBytes {
 		return fmt.Errorf("insufficient disk space: free=%d required=%d", freeBytes, estimated+o.MinFreeBytes)
 	}
 	return nil
@@ -78,7 +78,13 @@ func Run(ctx context.Context, db *sql.DB, o Options, out func(TableReport) error
 		if err := db.QueryRowContext(ctx, q, table).Scan(&r.Rows, &r.DataLength, &r.IndexLength); err != nil {
 			return fmt.Errorf("inspect %s: %w", table, err)
 		}
+		if r.DataLength > ^uint64(0)-r.IndexLength {
+			return errors.New("table size overflow")
+		}
 		r.FreeBytes = r.DataLength + r.IndexLength
+		if estimate > ^uint64(0)-r.FreeBytes {
+			return errors.New("total size overflow")
+		}
 		estimate += r.FreeBytes
 		reports = append(reports, r)
 	}
@@ -95,8 +101,32 @@ func Run(ctx context.Context, db *sql.DB, o Options, out func(TableReport) error
 	}
 	for i, r := range reports {
 		start := time.Now()
-		if _, err := db.ExecContext(ctx, "OPTIMIZE TABLE `"+r.Table+"`"); err != nil {
+		rows, err := db.QueryContext(ctx, "OPTIMIZE TABLE `"+r.Table+"`")
+		if err != nil {
 			return fmt.Errorf("optimize %s: %w", r.Table, err)
+		}
+		statusOK := false
+		for rows.Next() {
+			var table, op, kind, message string
+			if err := rows.Scan(&table, &op, &kind, &message); err != nil {
+				rows.Close()
+				return err
+			}
+			if strings.EqualFold(kind, "error") {
+				rows.Close()
+				return fmt.Errorf("optimize %s: %s", r.Table, message)
+			}
+			if strings.EqualFold(kind, "status") && strings.EqualFold(message, "OK") {
+				statusOK = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if !statusOK {
+			return fmt.Errorf("optimize %s: no successful table status", r.Table)
 		}
 		reports[i].Duration = time.Since(start)
 		if err := out(reports[i]); err != nil {

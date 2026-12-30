@@ -21,3 +21,10 @@ func TestValidateDisk(t *testing.T) {
 		t.Fatal("disk shortage accepted")
 	}
 }
+
+func TestValidateRejectsOverflow(t *testing.T) {
+	o := Options{Apply: true, BackupID: "b", ExpectedDatabase: "db", AllowEnv: "true", MinFreeBytes: 5}
+	if err := Validate(o, "db", 100, ^uint64(0)-1); err == nil {
+		t.Fatal("overflow accepted")
+	}
+}
