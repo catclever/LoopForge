@@ -631,6 +631,7 @@ func newWithNotifications(s *repo.Store, e *engine.Engine, syncSvc *tracker.Serv
 	g.POST("/api/runs/:id/workspace/takeover", api.runs.workspaceTakeover)
 	g.POST("/api/runs/:id/workspace/release", api.runs.workspaceRelease)
 	g.POST("/api/runs/:id/workspace/restore", api.runs.workspaceRestore)
+	g.POST("/api/runs/:id/workspace/checkpoint", api.runs.workspaceCheckpoint)
 	g.GET("/api/runs/:id/workspace/restore", api.runs.workspaceRestoreStatus)
 	g.GET("/api/runs/:id/workspace/preparation", api.runs.workspacePreparation)
 	g.POST("/api/runs/:id/workspace/preparation", api.runs.workspacePreparation)

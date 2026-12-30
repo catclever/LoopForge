@@ -20,9 +20,13 @@ import (
 )
 
 func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, token string, previous *repo.WorkspaceCheckpoint) error {
-	limits, err := checkpointpolicy.Load()
+	external := e.repo.ExternalCheckpointStorage()
+	limits, err := checkpointpolicy.LoadForStore(external)
 	if err != nil {
 		return err
+	}
+	if !external {
+		limits = limits.Legacy()
 	}
 	ctx, cancel := e.checkpointLeaseContext(ctx, run.ID, token, limits.Operation)
 	defer cancel()
