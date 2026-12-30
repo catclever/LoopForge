@@ -74,7 +74,7 @@ func TestWorkerWorkspaceReclaimAfterFailure(t *testing.T) {
 			controller.controlToken = worker.controlToken
 			controller.reconcileTerminalWorkspaceCleanup()
 			first, ok := worker.repo.WorkspaceCheckpoint(id)
-			if !ok || first.SavedAt == nil || first.ArchiveID == "" {
+			if !ok || first.SavedAt == nil || first.StorageObjectID == "" {
 				t.Fatalf("missing first checkpoint: %+v", first)
 			}
 			run, _ := worker.repo.RunState(id)
@@ -87,7 +87,7 @@ func TestWorkerWorkspaceReclaimAfterFailure(t *testing.T) {
 					controller.reconcileTerminalWorkspaceCleanup()
 				}
 				checkpoint, _ := worker.repo.WorkspaceCheckpoint(id)
-				if checkpoint.ArchiveID != first.ArchiveID {
+				if checkpoint.StorageObjectID != first.StorageObjectID {
 					t.Fatal("unchanged checkout replaced its saved checkpoint during retry")
 				}
 				if err := os.WriteFile(filepath.Join(checkout, "late.txt"), []byte("last edit"), 0o600); err != nil {
@@ -102,14 +102,14 @@ func TestWorkerWorkspaceReclaimAfterFailure(t *testing.T) {
 				}
 				controller.reconcileTerminalWorkspaceCleanup()
 				checkpoint, _ := worker.repo.WorkspaceCheckpoint(id)
-				if checkpoint.SaveRetryAt == nil || checkpoint.ArchiveID != first.ArchiveID {
+				if checkpoint.SaveRetryAt == nil || checkpoint.StorageObjectID != first.StorageObjectID {
 					t.Fatal("offline Worker did not preserve its last checkpoint and record a retry")
 				}
 				failing.Store(false)
 				controller.cleanupWorkspace(run, checkpoint.SaveRetryAt.Add(time.Second))
 				run, _ = worker.repo.RunState(id)
 				after, _ := worker.repo.WorkspaceCheckpoint(id)
-				if after.ArchiveID != first.ArchiveID || after.Error != "" {
+				if after.StorageObjectID != first.StorageObjectID || after.Error != "" {
 					t.Fatalf("Worker restarted with an unusable checkpoint: %+v", after)
 				}
 			}

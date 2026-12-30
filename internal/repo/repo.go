@@ -137,11 +137,15 @@ type AssistantRepo struct {
 // run leases and workflow metrics.
 type RunsRepo struct {
 	*deps
-	assistant     *AssistantRepo
-	issues        *IssuesRepo
-	catalog       *CatalogRepo
-	runners       *RunnersRepo
-	notifications *NotificationsRepo
+	checkpointDir            string
+	checkpointStoreID        string
+	checkpointInstallationID string
+	testStorageDir           string
+	assistant                *AssistantRepo
+	issues                   *IssuesRepo
+	catalog                  *CatalogRepo
+	runners                  *RunnersRepo
+	notifications            *NotificationsRepo
 	*BotInteractionsRepo
 }
 
@@ -242,7 +246,11 @@ func newStore(db *gorm.DB) *Store {
 
 // Open connects the store to MySQL, which is where all state lives. An empty
 // DSN is a configuration error, not a reason to invent state somewhere else.
-func Open(dsn string) (*Store, error) {
+func Open(dsn string) (*Store, error) { return openStore(dsn, true) }
+
+// OpenStorageMaintenance connects without AutoMigrate, seed or startup services.
+func OpenStorageMaintenance(dsn string) (*Store, error) { return openStore(dsn, false) }
+func openStore(dsn string, ddl bool) (*Store, error) {
 	dsn = strings.TrimSpace(dsn)
 	if dsn == "" {
 		dsn = strings.TrimSpace(os.Getenv("AGENTFLOW_MYSQL_DSN"))
@@ -277,9 +285,11 @@ func Open(dsn string) (*Store, error) {
 	// migrator. Schema baselines, data migrations and seed data are NOT run
 	// from code: they are plain SQL scripts under migrations/, applied
 	// manually by the operator.
-	if err := autoMigrateIncremental(s.DB); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("auto migrate: %w", err)
+	if ddl {
+		if err := autoMigrateIncremental(s.DB); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("auto migrate: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -288,6 +298,9 @@ func Open(dsn string) (*Store, error) {
 // in-flight background goroutines fail gracefully ("sql: database is closed")
 // instead of panicking on a nil handle.
 func (s *Store) Close() {
+	if s.RunsRepo.testStorageDir != "" {
+		defer os.RemoveAll(s.RunsRepo.testStorageDir)
+	}
 	if s.DB == nil {
 		return
 	}

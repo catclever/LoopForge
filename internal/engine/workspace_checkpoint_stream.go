@@ -19,7 +19,7 @@ import (
 )
 
 func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, token string, previous *repo.WorkspaceCheckpoint) error {
-	file, err := os.CreateTemp("", "agentflow-checkpoint-save-")
+	file, err := e.repo.CreateWorkspaceCheckpointTempFile()
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func (e *Engine) saveConversationWorkspace(ctx context.Context, run domain.Run, 
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return e.repo.SaveWorkspaceCheckpointStream(run.ID, token, time.Now().UTC(), workspaceCheckpointContextReader{ctx, file})
+	return e.repo.PublishWorkspaceCheckpointFile(ctx, run.ID, token, file)
 }
 
 func (e *Engine) reuseWorkspaceCheckpoint(ctx context.Context, runID, token string, previous *repo.WorkspaceCheckpoint) error {
@@ -176,7 +176,8 @@ func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.
 		return err
 	}
 	if err = workspaceCheckpointResponseError(response); err != nil {
-		if errors.Is(err, os.ErrNotExist) && idleSOPStatus(run) && e.defaultExecutionRunner(run) != "" {
+		if errors.Is(err, os.ErrNotExist) && e.defaultExecutionRunner(run) != "" &&
+			(idleSOPStatus(run) || !run.IsWorkspace() && (run.Status == "cancelled" || run.Status == "succeeded")) {
 			// Export may also report a missing file inside the checkout. Only
 			// the Runner's direct probe can confirm that the root is absent.
 			meta, _ := e.repo.WorkspaceCheckpoint(run.ID)
@@ -349,6 +350,11 @@ func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.R
 		if ack.ID != manifest.ID || ack.Offset != offset {
 			return fmt.Errorf("invalid checkpoint upload acknowledgement")
 		}
+	}
+	// ReadFull may suppress an error returned together with the final requested
+	// bytes. Force the stored reader's EOF/hash result before committing restore.
+	if _, err := io.Copy(io.Discard, sourceReader); err != nil {
+		return err
 	}
 	_, err = e.checkpointTransferRequest(ctx, run, domain.RunnerWorkspaceOperationCheckpointCommit, &domain.WorkspaceCheckpointTransfer{ID: manifest.ID})
 	return err
