@@ -32,7 +32,7 @@ supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 
 ## 实现语义
 
-工作区路径解析使用 `WorkspaceRoot + RepositoryDir + artifact.Path`，并通过真实路径检查拒绝路径穿越和 symlink 逃逸。编辑先准备同目录临时文件，继承原权限并 fsync；事务内锁定 run、CAS 校验 sha、写入历史、创建新 blob（内容大于 1 MiB 或非 UTF-8）并更新当前 artifact，之后原子 rename 临时文件再提交事务。小 UTF-8 内容写 inline；外置编辑生成新的 blob/object 记录，旧 blob 保留不变。工作区不存在或目标文件不可用时不修改数据库。
+工作区路径解析使用 `runtime run workspace + RepositoryDir + artifact.Path`，并通过真实路径检查拒绝路径穿越和 symlink 逃逸。编辑先准备同目录临时文件，继承原权限并 fsync；事务内锁定 run、CAS 校验 sha、写入历史、创建新 blob（内容大于 1 MiB 或非 UTF-8）并更新当前 artifact，之后原子 rename 临时文件再提交事务。小 UTF-8 内容写 inline；外置编辑生成新的 blob/object 记录，旧 blob 保留不变。工作区不存在或目标文件不可用时不修改数据库。
 
 ## 测试证据
 
@@ -50,3 +50,24 @@ supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 - gate/approval 没有 artifact hash 绑定，当前以明确 warning 要求重新审批；未自动失效旧审批。
 - PR1 storage object 的 GC 引用计数/保留策略尚未扩展到 artifact history；旧对象保留，但后续 GC 必须把 `run_artifact_history.blob_id` 纳入引用扫描。
 - 恢复外置历史版本依赖旧 blob 仍可读；若 GC 先错误回收会失败，因此 GC 改造是部署前置。
+
+
+## 2026-12-30 F2 workspace 保存回归修复
+
+根因：`runs.workspace_root` 是工作区集合根目录，不是单个 run 的目录。原实现直接拼接 artifact path，漏过 runtime manager 的 run 目录解析；原测试同样把文件放在公共根目录，因此未发现此错误。
+
+修复：HTTP 编辑与恢复复用 workspace file API 的 `workspaceOwner()` 与 `engine.LocalRunWorkspace()`，包含共享 owner、child-first 绑定回退、workspace_host/实例检查和 runtime manager 路径规则。repo 直接调用路径也使用 `runtime.Manager.RunWorkspace()` 并解析共享 owner。远程 Runner 尚缺事务式编辑协议，明确返回 409，不会在控制端读写远程路径；这仍是功能限制。历史列表只读数据库，不需工作区解析。
+
+路径穿越、目录与叶子 symlink 拒绝、权限保留、CAS/历史/blob 行为保持；修复 CAS 失败未替换文件时不应回滚文件的问题。
+
+回归覆盖：公共根/run-id/path、repo 子目录、shared owner 保存/恢复/两条审计记录、权限、Runner 安全拒绝、目录/叶子 symlink 与路径穿越，以及原 blob 测试。
+
+本轮命令环境：`PATH=/workspace/catclever/tools/go/bin:$PATH GOTMPDIR=/workspace/catclever/.gotmp TMPDIR=/workspace/catclever/.gotmp`。最初继承的 TMPDIR 指向不存在的 `/workspace/.codex-tmp/pr3artifactfix`，导致测试启动失败；显式修正后测试正常。
+
+- `go test ./internal/repo -run TestArtifactEdit -count=1 -timeout=2m`：PASS。
+- `go test ./internal/repo -count=1 -timeout=3m`：PASS，45.191s。
+- `npm --prefix chatbot run build`：PASS，生成未提交的测试 embed 产物。
+- `go test ./internal/httpapi -run 'TestArtifactEditWorkspace|TestRunHTMLArtifact' -count=1 -timeout=3m`：PASS，0.281s；首次 fixture 缺 WorkspaceHost 被统一实例检查正确拒绝，补齐本机绑定后通过。
+- 补丁链验证见本轮后续记录。
+
+未对生产 DB/platform 做任何读写、部署或重启；生产 F2 需运维构建并部署修复版本后再验证，当前不宣称在线 F2 已通过。

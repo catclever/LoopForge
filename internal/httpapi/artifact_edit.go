@@ -21,7 +21,11 @@ func (h *runsHandlers) artifactEdit(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid JSON"})
 		return
 	}
-	art, v, err := h.repo.EditArtifact(c.Request.Context(), runID, aid, strings.TrimSpace(req.BaseSHA256), req.Content)
+	root, ok := h.artifactWorkspace(c)
+	if !ok {
+		return
+	}
+	art, v, err := h.repo.EditArtifactWithOptions(c.Request.Context(), runID, aid, strings.TrimSpace(req.BaseSHA256), req.Content, repo.ArtifactEditOptions{Workspace: root})
 	if err != nil {
 		code := 409
 		if errors.Is(err, repo.ErrArtifactWorkspaceUnavailable) {
@@ -48,10 +52,39 @@ func (h *runsHandlers) artifactRestore(c *gin.Context) {
 		BaseSHA256 string `json:"base_sha256"`
 	}
 	_ = c.ShouldBindJSON(&req)
-	a, v, err := h.repo.RestoreArtifactVersion(c.Request.Context(), c.Param("id"), c.Param("artifactId"), c.Param("versionId"), req.BaseSHA256)
+	root, ok := h.artifactWorkspace(c)
+	if !ok {
+		return
+	}
+	a, v, err := h.repo.RestoreArtifactVersionWithOptions(c.Request.Context(), c.Param("id"), c.Param("artifactId"), c.Param("versionId"), req.BaseSHA256, repo.ArtifactEditOptions{Workspace: root})
 	if err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(200, gin.H{"artifact": a, "history_id": v.ID, "affected": "future_downstream_only", "warning": "现有 gate/approval 未绑定 artifact hash；恢复后需重新审批"})
+}
+
+// Resolve through the same owner and host checks as the workspace file API.
+// Remote Runner edits require a transactional Runner protocol; reject rather
+// than touching a similarly named path on the control-plane host.
+func (h *runsHandlers) artifactWorkspace(c *gin.Context) (string, bool) {
+	run, ok := h.repo.RunState(c.Param("id"))
+	if !ok {
+		c.JSON(404, gin.H{"error": "run not found"})
+		return "", false
+	}
+	owner, ok := h.workspaceOwner(run)
+	if !ok || !owner.WorkspaceCleanedAt.IsZero() || h.engine.RunExecutionRunner(owner) != "" {
+		c.JSON(409, gin.H{"code": "artifact_edit_failed", "error": "artifact workspace unavailable: owner missing, cleaned, or remote Runner"})
+		return "", false
+	}
+	if strings.TrimSpace(owner.WorkspaceRoot) == "" {
+		owner.WorkspaceRoot, owner.WorkspaceHost = run.WorkspaceRoot, run.WorkspaceHost
+	}
+	root, reason := h.engine.LocalRunWorkspace(owner)
+	if reason != "" {
+		c.JSON(409, gin.H{"code": "artifact_edit_failed", "error": reason})
+		return "", false
+	}
+	return root, true
 }

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"agentflow/internal/domain"
+	"agentflow/internal/runtime"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -32,7 +33,10 @@ type ArtifactVersion struct {
 	Size                                                       int64
 	CreatedAt                                                  time.Time
 }
-type ArtifactEditOptions struct{ Actor, Reason, Source string }
+type ArtifactEditOptions struct {
+	Actor, Reason, Source string
+	Workspace             string
+}
 
 func safeArtifactPath(root, repositoryDir, rel string) (string, error) {
 	if strings.TrimSpace(root) == "" {
@@ -40,7 +44,7 @@ func safeArtifactPath(root, repositoryDir, rel string) (string, error) {
 	}
 	joined := filepath.Join(repositoryDir, rel)
 	clean := filepath.Clean(joined)
-	if clean == "." || filepath.IsAbs(rel) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+	if clean == "." || filepath.IsAbs(repositoryDir) || filepath.IsAbs(rel) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
 		return "", ErrArtifactPathUnsafe
 	}
 	root, err := filepath.Abs(root)
@@ -64,6 +68,9 @@ func safeArtifactPath(root, repositoryDir, rel string) (string, error) {
 	if err != nil || relRoot == ".." || strings.HasPrefix(relRoot, ".."+string(os.PathSeparator)) {
 		return "", ErrArtifactPathUnsafe
 	}
+	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", ErrArtifactPathUnsafe
+	}
 	return target, nil
 }
 
@@ -83,7 +90,28 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 	if !ok {
 		return domain.Artifact{}, ArtifactVersion{}, ErrArtifactWorkspaceUnavailable
 	}
-	target, err := safeArtifactPath(run.WorkspaceRoot, row.RepositoryDir, row.Path)
+	root := opts.Workspace
+	if root == "" {
+		if run.ExecutionContext.ExecutionRunnerID != "" {
+			return domain.Artifact{}, ArtifactVersion{}, ErrArtifactWorkspaceUnavailable
+		}
+		ownerID := strings.TrimSpace(run.ExecutionContext.WorkspaceRunID)
+		if ownerID != "" && ownerID != run.ID {
+			owner, err := r.RunHeader(ownerID)
+			if err != nil || owner.ExecutionContext.ProjectID != run.ExecutionContext.ProjectID || owner.IsPersonalWorkspace() || !owner.WorkspaceCleanedAt.IsZero() {
+				return domain.Artifact{}, ArtifactVersion{}, ErrArtifactWorkspaceUnavailable
+			}
+			if owner.WorkspaceRoot == "" {
+				owner.WorkspaceRoot = run.WorkspaceRoot
+			}
+			run = owner
+		}
+		if run.ExecutionContext.ExecutionRunnerID != "" || !run.WorkspaceCleanedAt.IsZero() {
+			return domain.Artifact{}, ArtifactVersion{}, ErrArtifactWorkspaceUnavailable
+		}
+		root = runtime.NewManager(run.WorkspaceRoot).RunWorkspace(run.ID)
+	}
+	target, err := safeArtifactPath(root, row.RepositoryDir, row.Path)
 	if err != nil {
 		return domain.Artifact{}, ArtifactVersion{}, err
 	}
@@ -126,6 +154,7 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 	versionID := uuid.NewString()
 	hist := runArtifactVersionRow{ID: versionID, ArtifactID: artifactID, RunID: runID, SHA256: row.SHA256, SizeBytes: int64(len(old)), MediaType: row.MediaType, Path: row.Path, Content: row.Content, BlobID: row.BlobID, Actor: opts.Actor, Reason: opts.Reason, Source: opts.Source, Created: &now}
 	var newBlobID string
+	replaced := false
 	err = r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, e := r.takeRunForUpdate(tx, runID); e != nil {
 			return e
@@ -157,10 +186,16 @@ func (r *RunsRepo) EditArtifactWithOptions(ctx context.Context, runID, artifactI
 		if e := tx.Model(&runArtifactRow{}).Where("run_id=? AND id=? AND sha256=?", runID, artifactID, base).Updates(values).Error; e != nil {
 			return e
 		}
-		return os.Rename(tmpName, target)
+		if err := os.Rename(tmpName, target); err != nil {
+			return err
+		}
+		replaced = true
+		return nil
 	})
 	if err != nil {
-		_ = restoreArtifactFile(target, old, st.Mode())
+		if replaced {
+			_ = restoreArtifactFile(target, old, st.Mode())
+		}
 		return domain.Artifact{}, ArtifactVersion{}, err
 	}
 	row.Content = content
@@ -210,6 +245,10 @@ func (r *RunsRepo) ArtifactVersions(ctx context.Context, runID, artifactID strin
 	return out, err
 }
 func (r *RunsRepo) RestoreArtifactVersion(ctx context.Context, runID, artifactID, versionID, base string) (domain.Artifact, ArtifactVersion, error) {
+	return r.RestoreArtifactVersionWithOptions(ctx, runID, artifactID, versionID, base, ArtifactEditOptions{})
+}
+
+func (r *RunsRepo) RestoreArtifactVersionWithOptions(ctx context.Context, runID, artifactID, versionID, base string, opts ArtifactEditOptions) (domain.Artifact, ArtifactVersion, error) {
 	var v runArtifactVersionRow
 	if err := r.DB.WithContext(ctx).Where("run_id=? AND artifact_id=? AND id=?", runID, artifactID, versionID).Take(&v).Error; err != nil {
 		return domain.Artifact{}, ArtifactVersion{}, err
@@ -227,5 +266,7 @@ func (r *RunsRepo) RestoreArtifactVersion(ctx context.Context, runID, artifactID
 		}
 		content = string(b)
 	}
-	return r.EditArtifactWithOptions(ctx, runID, artifactID, base, content, ArtifactEditOptions{Source: "restore", Reason: "restore historical version " + versionID})
+	opts.Source = "restore"
+	opts.Reason = "restore historical version " + versionID
+	return r.EditArtifactWithOptions(ctx, runID, artifactID, base, content, opts)
 }
