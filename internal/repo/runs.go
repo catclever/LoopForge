@@ -1305,6 +1305,14 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 		opts = r.admissionTxOptions()
 	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if workspaceAdmission {
+			ownerID := run.ExecutionContext.WorkspaceRunID
+			if ownerID != "" && ownerID != run.ID {
+				if _, err := r.takeRunForUpdate(tx, ownerID); err != nil {
+					return err
+				}
+			}
+		}
 		if lockKey != "" {
 			if err := lockAdmissionGate(r.deps, tx, lockKey); err != nil {
 				return err
@@ -1554,8 +1562,12 @@ func clipUTF8Column(s string, maxBytes int) string {
 // re-check keep a queued run from being promoted mid-delete.
 func (r *RunsRepo) DeleteRun(id string) error {
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+
 		row, err := r.takeRunForUpdate(tx, id)
 		if err != nil {
+			return err
+		}
+		if err := storageHoldsBlocked(tx, id, ""); err != nil {
 			return err
 		}
 		if row.Status == "running" || row.Status == "waiting" || row.Status == "queued" {
@@ -1584,6 +1596,9 @@ func (r *RunsRepo) DeleteRun(id string) error {
 func (r *RunsRepo) takeRunForUpdate(tx *gorm.DB, id string) (runRow, error) {
 	var row runRow
 	err := r.locking(tx.Where("id = ?", id)).Take(&row).Error
+	if err == nil {
+		err = storageMaintenanceBlocked(tx, id)
+	}
 	return row, err
 }
 

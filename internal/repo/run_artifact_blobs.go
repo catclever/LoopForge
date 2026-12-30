@@ -2,8 +2,10 @@ package repo
 
 import (
 	"context"
-	"database/sql"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 
 	"agentflow/internal/domain"
@@ -46,54 +48,63 @@ func (r *RunsRepo) ArtifactBlob(ctx context.Context, runID, id string) (domain.A
 }
 
 func (r *RunsRepo) OpenArtifactBlob(ctx context.Context, runID, id string) (domain.ArtifactBlob, io.ReadCloser, error) {
-	var row runArtifactBlobRow
-	if err := r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row).Error; err != nil {
-		return domain.ArtifactBlob{}, nil, err
-	}
-	blob := row.blob()
-	if row.StorageObjectID != "" {
-		body, err := r.openArtifactFile(row)
-		return blob, body, err
-	}
-	rows, err := r.DB.WithContext(ctx).Model(&runArtifactBlobChunk{}).Select("data").
-		Where("run_id = ? AND blob_id = ?", runID, id).Order("sequence").Rows()
-	if err != nil {
-		return blob, nil, err
-	}
-	return blob, &artifactBlobReader{rows: rows, remaining: blob.Size}, nil
+	var blob domain.ArtifactBlob
+	reader, err := r.pinStorageRead(ctx, runID, func() (io.ReadCloser, error) {
+		var row runArtifactBlobRow
+		if err := r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row).Error; err != nil {
+			return nil, err
+		}
+		blob = row.blob()
+		if row.StorageObjectID != "" {
+			return r.openArtifactFile(row)
+		}
+		return r.openLegacyArtifact(ctx, row), nil
+	})
+	return blob, reader, err
+}
+func (r *RunsRepo) openLegacyArtifact(ctx context.Context, row runArtifactBlobRow) io.ReadCloser {
+	return io.NopCloser(&artifactBlobReader{repo: r, ctx: ctx, row: row, remaining: row.Size, sum: sha256.New()})
 }
 
 type artifactBlobReader struct {
-	rows      *sql.Rows
-	chunk     []byte
+	repo      *RunsRepo
+	ctx       context.Context
+	row       runArtifactBlobRow
 	remaining int64
+	sequence  int
+	chunk     []byte
+	sum       hash.Hash
+	done      bool
 }
 
 func (r *artifactBlobReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if len(r.chunk) == 0 {
-		if !r.rows.Next() {
-			if err := r.rows.Err(); err != nil {
-				return 0, err
-			}
-			if r.remaining != 0 {
-				return 0, io.ErrUnexpectedEOF
-			}
-			return 0, io.EOF
-		}
-		if err := r.rows.Scan(&r.chunk); err != nil {
+	if r.done {
+		return 0, io.EOF
+	}
+	if len(r.chunk) == 0 && r.remaining > 0 {
+		var chunk runArtifactBlobChunk
+		if err := r.repo.DB.WithContext(r.ctx).Where("run_id = ? AND blob_id = ? AND sequence = ?", r.row.RunID, r.row.ID, r.sequence).Take(&chunk).Error; err != nil {
 			return 0, err
 		}
-		if len(r.chunk) == 0 || int64(len(r.chunk)) > r.remaining {
+		if len(chunk.Data) == 0 || int64(len(chunk.Data)) > r.remaining || len(chunk.Data) > artifactBlobChunkBytes {
 			return 0, errors.New("invalid artifact chunk size")
 		}
+		r.chunk = chunk.Data
+		r.sequence++
 	}
 	n := copy(p, r.chunk)
 	r.chunk = r.chunk[n:]
 	r.remaining -= int64(n)
+	r.sum.Write(p[:n])
+	if r.remaining == 0 {
+		if hex.EncodeToString(r.sum.Sum(nil)) != r.row.Digest {
+			return n, errors.New("legacy artifact checksum mismatch")
+		}
+		r.done = true
+		return n, io.EOF
+	}
 	return n, nil
 }
-
-func (r *artifactBlobReader) Close() error { return r.rows.Close() }
