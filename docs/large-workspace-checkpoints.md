@@ -1,6 +1,6 @@
-# 可配置的大工作区 checkpoint（PR4）
+# 后端感知的大工作区 checkpoint 与手动保存
 
-本分支基于 PR1，不包含 PR2 迁移或 PR3 回收；没有迁移、清理 SQL、GC、自动过期或生产部署行为。未配置或身份校验失败时仍为压缩 512MiB、tar 流 2GiB、100000 条目；已验证外置 store 默认压缩 4GiB、tar 流 16GiB、500000 条目。inline 12MiB、RPC chunk 4MiB、流式 artifact 20MiB 不变。
+本开发线基于 v0.4.6 与当前完整补丁链；新增内容不包含 compact、迁移、清理 SQL、GC 或部署行为。未配置或身份校验失败时仍为压缩 512MiB、tar 流 2GiB、100000 条目；已验证外置 store 默认压缩 4GiB、tar 流 16GiB、500000 条目。inline 12MiB、RPC chunk 4MiB、流式 artifact 20MiB 不变。
 
 ## 配置
 
@@ -8,9 +8,9 @@ API、Worker 与 Runner 需要一致配置；所有值有限，零/负数/解析
 
 | 环境变量 | 默认 | 含义 |
 |---|---|---|
-| `AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES` | 536870912 | 每归档压缩字节，最高 1TiB |
-| `AGENTFLOW_CHECKPOINT_MAX_TAR_BYTES` | 2147483648 | 完整展开 tar 流含 header/padding，最高 16TiB |
-| `AGENTFLOW_CHECKPOINT_MAX_ENTRIES` | 100000 | 每归档条目，最高 1000000 |
+| `AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES` | SQL/兼容 536870912；外置 4294967296 | 每归档压缩字节，最高 1TiB |
+| `AGENTFLOW_CHECKPOINT_MAX_TAR_BYTES` | SQL/兼容 2147483648；外置 17179869184 | 完整展开 tar 流含 header/padding，最高 16TiB |
+| `AGENTFLOW_CHECKPOINT_MAX_ENTRIES` | SQL/兼容 100000；外置 500000 | 每归档条目，最高 1000000 |
 | `AGENTFLOW_CHECKPOINT_STORE_MAX_BYTES` | 214748364800 | 受管存储/scratch/恢复父目录软预算，至少大于等于压缩上限 |
 | `AGENTFLOW_CHECKPOINT_MIN_FREE_BYTES` | 67108864 | 最小可用磁盘空间，另预留一个最多 4MiB 写窗口 |
 | `AGENTFLOW_CHECKPOINT_OPERATION_TIMEOUT` | 5m | 保存操作总预算 |
@@ -35,7 +35,7 @@ AGENTFLOW_CHECKPOINT_SCRATCH_DIR=/srv/loopforge-runner-checkpoint-tmp
 
 ## 传输与兼容
 
-超过任一旧默认预算时，Engine 先查询 `checkpoint_capabilities`，必须获得 protocol 2 及不低于平台策略的压缩/展开/条目能力，然后发送完整策略；Runner 固定该 transfer 的策略。旧 Runner/Worker、不足能力或不遵守协商的 inline 响应明确失败，不退回 inline。默认策略保留旧 Runner 的小快照 fallback；未协商的旧客户端在新 Runner 上仍受旧上限限制。
+超过任一旧默认预算时，Engine 先查询 `checkpoint_capabilities`，必须获得 protocol 2 及不低于平台策略的压缩/展开/条目能力，然后发送完整策略；Runner 固定该 transfer 的策略。旧 Runner/Worker、不足能力或不遵守协商的 inline 响应明确失败，不退回 inline。兼容策略保留旧 Runner 的小快照 fallback；未协商的旧客户端在新 Runner 上仍受旧上限限制。
 
 新写入仍只有文件+元数据，不回退 SQL。旧 SQL inline/chunks 继续读取，并受配置与旧 512MiB 上限两者的较小值保护；inline 在查询正文前检查 LENGTH。外置读取受新压缩策略保护。`WorkspaceCheckpointArchive` 这一兼容内存接口保持最多 512MiB，超出必须使用 streaming open；Engine 保存与恢复不使用该内存接口。
 
@@ -52,7 +52,7 @@ AGENTFLOW_CHECKPOINT_SCRATCH_DIR=/srv/loopforge-runner-checkpoint-tmp
 
 ## 验证与上线
 
-先上线匹配平台/Worker/Runner，保持默认限额验证兼容，再在独立测试卷调高参数。观测压缩/展开量、磁盘峰值与吞吐；源码、capture 临时文件、最终对象和恢复 staging 会同时占盘，软预算不代表整个宿主已预留最坏空间。
+上线需另行授权；外置 store 的新默认值需要匹配平台/Worker/Runner，先显式设置旧限额验证兼容，再在独立测试卷调高参数。观测压缩/展开量、磁盘峰值与吞吐；源码、capture 临时文件、最终对象和恢复 staging 会同时占盘，软预算不代表整个宿主已预留最坏空间。
 
 ```sh
 go test ./internal/checkpointpolicy ./internal/runtime -run 'Test.*Checkpoint|TestDiskBudget|TestDefaultAndFinite'
@@ -64,3 +64,7 @@ TMPDIR=/scratch/loopforge-test AGENTFLOW_TEST_LARGE_CHECKPOINT=1 \
 真实大测试分别使用不可压缩的 513MiB 内容和超过 2GiB 的可压缩内容，capture→校验→恢复→SHA 比对。普通 CI 默认跳过该测试。真实跨主机大传输/掉电/配额文件系统需另做部署验收。
 
 回滚先恢复旧默认策略并处理已超过旧预算的对象；不能将 SQL-only 或不支持大对象的旧二进制当作安全回滚版。保留 PR1 兼容文件 reader 与大策略读取能力，禁止通过清 pointer 掩盖旧版无法读取的问题。
+
+## 手动 API
+
+`POST /api/runs/{id}/workspace/checkpoint` 使用现有登录与项目权限，并要求工作区写权限。运行不存在返回 404；只读用户返回 403；已清理返回 410；执行中、共享子工作区、活动终端/子任务/会话或 lease 冲突返回 409。共享子工作区应对 owner run 调用。成功返回 runID、status、storage_object_id、generation、sha256、bytes。操作同步完成，沿用 workspace lease、外置对象身份校验和预算；不会清理工作区或自动触发 compact。

@@ -16,7 +16,7 @@ func (h *runsHandlers) workspaceCheckpoint(c *gin.Context) {
 	if !allowed {
 		return
 	}
-	if !h.workspaceEditAllowed(c.Request, run, user.ID) {
+	if !h.workspaceEditAllowed(c.Request, run, user) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "无工作区写权限"})
 		return
 	}

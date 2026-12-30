@@ -2,21 +2,40 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
-// SaveConversationWorkspaceNow captures one durable checkpoint under the
-// normal workspace lease. Callers must perform run-state and authorization
-// checks before invoking it; the lease still rejects concurrent use/saves.
-func (e *Engine) SaveConversationWorkspaceNow(ctx context.Context, id string) error {
+// SaveConversationWorkspaceNow captures an idle, independently owned workspace
+// under the normal workspace lease. HTTP callers must authorize the user first.
+func (e *Engine) SaveConversationWorkspaceNow(ctx context.Context, id string) (err error) {
+	run, ok := e.repo.RunState(id)
+	if !ok {
+		return fmt.Errorf("run %q does not exist", id)
+	}
+	if !run.WorkspaceCleanedAt.IsZero() || sharesWorkspace(run) || !e.conversationWorkspaceIdle(run) || e.conversationGenerationRunning(run) {
+		return fmt.Errorf("workspace is cleaned, shared, or still active")
+	}
 	token, err := e.BeginConversationWorkspaceUse(id)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = e.repo.FinishWorkspaceUse(id, token, time.Now().UTC(), nil, "") }()
-	run, ok := e.repo.RunState(id)
+	defer func() {
+		message := ""
+		if err != nil {
+			message = err.Error()
+		}
+		finishErr := e.repo.FinishWorkspaceUse(id, token, time.Now().UTC(), nil, message)
+		if err == nil {
+			err = finishErr
+		}
+	}()
+	run, ok = e.repo.RunState(id)
 	if !ok {
-		return context.Canceled
+		return fmt.Errorf("run %q does not exist", id)
+	}
+	if !run.WorkspaceCleanedAt.IsZero() || sharesWorkspace(run) || !e.conversationWorkspaceIdle(run) || e.conversationGenerationRunning(run) {
+		return fmt.Errorf("workspace became active or unavailable")
 	}
 	return e.saveConversationWorkspace(ctx, run, token, nil)
 }
