@@ -3995,14 +3995,14 @@ function artifactEditReason(artifact){
   if((artifact?.size||artifact?.sizeBytes||artifact?.size_bytes||0)>ARTIFACT_PREVIEW_MAX_BYTES)return '内容超过 5 MiB 编辑上限，请下载后查看。';
   return '';
 }
-function confirmArtifactEditLeave(){
+async function confirmArtifactEditLeave(){
   if(!artifactEditState?.dirty)return true;
-  return window.confirm('当前有未保存修改，确定放弃并离开编辑吗？');
+  return !!(await afConfirm({title:'放弃未保存修改',message:'当前有未保存修改，确定放弃并离开编辑吗？',danger:true,confirmText:'放弃修改'}));
 }
 function bindArtifactPreview(){
   const modal=$('#artifactModal');
-  modal.querySelector('.artifact-close').onclick=()=>{if(confirmArtifactEditLeave())modal.close()};
-  modal.addEventListener('cancel',e=>{if(!confirmArtifactEditLeave())e.preventDefault()});
+  modal.querySelector('.artifact-close').onclick=async()=>{if(await confirmArtifactEditLeave())modal.close()};
+  modal.addEventListener('cancel',e=>{if(artifactEditState?.dirty){e.preventDefault();confirmArtifactEditLeave().then(ok=>{if(ok)modal.close()})}});
   modal.addEventListener('close',()=>{
     if(modal.open)return;
     artifactEditState=null;
@@ -4012,7 +4012,9 @@ function bindArtifactPreview(){
   modal.addEventListener('pointerdown',e=>{
     if(e.target!==modal)return;
     const box=modal.getBoundingClientRect();
-    if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)modal.close();
+    if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom){
+      if(artifactEditState?.dirty){confirmArtifactEditLeave().then(ok=>{if(ok)modal.close()})}else modal.close();
+    }
   });
   modal.addEventListener('keydown',e=>{
     if(e.key!=='Tab')return;
@@ -4145,7 +4147,7 @@ function downloadArtifactFile(url,artifact){
   a.remove();
 }
 async function previewArtifact(run,artifactId,opener){
-  if(!confirmArtifactEditLeave())return;
+    if(!(await confirmArtifactEditLeave()))return;
   artifactEditState=null;
   const artifact=(run.artifacts||[]).find(a=>a.id===artifactId);
   if(!artifact)return;
@@ -4291,7 +4293,7 @@ async function previewArtifact(run,artifactId,opener){
         editor.focus();
       }
       host.querySelector('[data-edit-artifact]')?.addEventListener('click',()=>{editing=true;viewMode='source';renderModal()});
-      host.querySelector('[data-cancel-artifact-edit]')?.addEventListener('click',()=>{if(!confirmArtifactEditLeave())return; editing=false;draft=content;artifactEditState.dirty=false;renderModal()});
+      host.querySelector('[data-cancel-artifact-edit]')?.addEventListener('click',async()=>{if(!(await confirmArtifactEditLeave()))return; editing=false;draft=content;artifactEditState.dirty=false;renderModal()});
       host.querySelector('[data-save-artifact-edit]')?.addEventListener('click',async btn=>{
         const text=host.querySelector('[data-artifact-editor]')?.value??draft;
         btn.disabled=true;
