@@ -364,6 +364,9 @@ type Artifact struct {
 	SHA256    string `json:"sha256"`
 	Content   string `json:"content"`
 	BlobID    string `json:"-"`
+	// BlobRunID identifies the owning run when this artifact is handed off.
+	// Blob IDs are scoped by run, so the destination must copy the bytes.
+	BlobRunID string `json:"-"`
 	Stale     bool   `json:"stale,omitempty"` // derived from the current node attempt
 	// RepositoryDir records which run repository workspace the artifact was
 	// collected from (empty = run workspace root, where LOOP deliverables live).

@@ -337,6 +337,7 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 	have := map[string]bool{}
 	for _, name := range order {
 		art := latest[name]
+		art.BlobRunID = art.RunID
 		have[name] = true
 		// Keep the key stable for this handoff and within run_artifacts.id's 64 characters.
 		key := fmt.Sprintf("%q/%q/%d/%q/%q", parentID, node.ID, attempt, child.ID, name)

@@ -683,3 +683,14 @@ func TestImportChildArtifactsTakesNewestAttempt(t *testing.T) {
 		t.Fatalf("imported %+v, want only the newest plan", got)
 	}
 }
+
+func TestImportChildArtifactsKeepsBlobOwnerForScopedCopy(t *testing.T) {
+	child := domain.Run{ID: "child", Artifacts: []domain.Artifact{{Name: "archive.zip", RunID: "child", BlobID: "blob-1"}}}
+	got, err := importChildArtifacts("parent", domain.WorkflowNode{ID: "sub"}, 1, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].BlobRunID != "child" || got[0].RunID != "parent" {
+		t.Fatalf("imported artifact owner=%q run=%q, want child/parent", got[0].BlobRunID, got[0].RunID)
+	}
+}

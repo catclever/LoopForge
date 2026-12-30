@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -1477,6 +1478,22 @@ func (r *RunsRepo) writeRunArtifacts(tx *gorm.DB, run domain.Run) error {
 }
 
 func (r *RunsRepo) writeRunArtifact(tx *gorm.DB, runID, id string, art domain.Artifact) error {
+	// Artifact blob IDs are scoped by run. Handoffs retain the source run so
+	// that the destination gets its own immutable blob row/object snapshot.
+	if art.BlobID != "" && art.BlobRunID != "" && art.BlobRunID != runID {
+		_, body, err := r.OpenArtifactBlob(tx.Statement.Context, art.BlobRunID, art.BlobID)
+		if err != nil {
+			return fmt.Errorf("copy artifact %s blob: %w", art.Name, err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(body, domain.MaxSOPArtifactBytes+1))
+		closeErr := body.Close()
+		if readErr != nil { return fmt.Errorf("read artifact %s blob: %w", art.Name, readErr) }
+		if closeErr != nil { return fmt.Errorf("close artifact %s blob: %w", art.Name, closeErr) }
+		if int64(len(data)) > domain.MaxSOPArtifactBytes { return fmt.Errorf("artifact %s blob exceeds limit", art.Name) }
+		copied, err := r.saveArtifactBlob(tx, runID, art.BlobID, bytes.NewReader(data))
+		if err != nil { return fmt.Errorf("copy artifact %s blob: %w", art.Name, err) }
+		art.BlobID, art.Size, art.SHA256 = copied.ID, copied.Size, copied.SHA256
+	}
 	values := map[string]any{
 		"id": id, "run_id": runID, "node_id": clipUTF8Column(art.NodeID, 64), "attempt": art.Attempt,
 		"name": clipUTF8Column(art.Name, 128), "path": clipUTF8Column(art.Path, 512), "media_type": clipUTF8Column(art.MediaType, 128),
