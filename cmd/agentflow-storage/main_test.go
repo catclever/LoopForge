@@ -13,3 +13,12 @@ func TestStorageCommandRejectsUnsafeShapeBeforeConnecting(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactCommandRejectsInvalidShapeBeforeConnecting(t *testing.T) {
+	t.Setenv("AGENTFLOW_MYSQL_DSN", "")
+	for _, args := range [][]string{{"compact"}, {"compact", "--timeout=0s"}, {"compact", "unexpected"}, {"compact", "--unknown"}} {
+		if err := run(args, &bytes.Buffer{}); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
