@@ -21,9 +21,12 @@ func main() {
 }
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: agentflow-storage inventory|migrate|verify|legacy-purge|reclaim [flags]")
+		return fmt.Errorf("usage: agentflow-storage inventory|migrate|verify|legacy-purge|reclaim|compact [flags]")
 	}
 	action := args[0]
+	if action == "compact" {
+		return runCompact(args[1:], out)
+	}
 	flags := flag.NewFlagSet("agentflow-storage", flag.ContinueOnError)
 	planPath := flags.String("plan", "", "reviewed inventory plan JSON")
 	dryRun := flags.Bool("dry-run", false, "generate a reclaim plan or preview without mutation")

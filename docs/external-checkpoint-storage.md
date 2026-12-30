@@ -6,6 +6,15 @@ job metadata. Existing inline checkpoints, checkpoint chunks and artifact chunks
 remain readable when their manifest has no `storage_object_id`.
 
 This change does **not** migrate, purge or garbage-collect old payloads or files.
+
+Retention/purge never shrinks SQL tables automatically. Operators may run
+`agentflow-storage compact` separately after a verified backup. Without
+`--apply` it only reports the two chunk tables and free disk space. Applying
+requires `--apply`, a non-empty `--backup-id`, matching `--database`,
+`AGENTFLOW_STORAGE_COMPACT=true`, and at least 1 GiB plus the estimated table
+size free. Tables are processed serially with `OPTIMIZE TABLE`; a failure stops
+without deleting rows. InnoDB physical files may shrink depending on its
+tablespace configuration.
 It does not change checkpoint capture exclusions or the existing 12 MiB inline,
 512 MiB compressed, 2 GiB expanded and 4 MiB transfer limits. The streamed artifact
 limit remains 20 MiB. Small `run_artifacts.content` text bodies remain in SQL.
