@@ -76,9 +76,13 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 	if before.LeaseToken != token || token == "" || before.LeaseUntil == nil || !before.LeaseUntil.After(time.Now().UTC()) {
 		return ErrWorkspaceInUse
 	}
-	limits, err := checkpointpolicy.Load()
+	external := r.ExternalCheckpointStorage()
+	limits, err := checkpointpolicy.LoadForStore(external)
 	if err != nil {
 		return err
+	}
+	if !external {
+		limits = limits.Legacy()
 	}
 	object, err := r.stageStorageObject(ctx, "checkpoint", runID, source, limits.Archive, false)
 	if err != nil {

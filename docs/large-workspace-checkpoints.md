@@ -1,6 +1,6 @@
 # 可配置的大工作区 checkpoint（PR4）
 
-本分支基于 PR1，不包含 PR2 迁移或 PR3 回收；没有迁移、清理 SQL、GC、自动过期或生产部署行为。默认仍为压缩 512MiB、tar 流 2GiB、100000 条目；inline 12MiB、RPC chunk 4MiB、流式 artifact 20MiB 不变。
+本分支基于 PR1，不包含 PR2 迁移或 PR3 回收；没有迁移、清理 SQL、GC、自动过期或生产部署行为。未配置或身份校验失败时仍为压缩 512MiB、tar 流 2GiB、100000 条目；已验证外置 store 默认压缩 4GiB、tar 流 16GiB、500000 条目。inline 12MiB、RPC chunk 4MiB、流式 artifact 20MiB 不变。
 
 ## 配置
 

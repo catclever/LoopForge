@@ -258,6 +258,18 @@ func (r *RunsRepo) openStorageRoot() (*os.Root, error) {
 	return root, nil
 }
 
+// ExternalCheckpointStorage reports whether the configured checkpoint target
+// is still the registered, identity-checked file store. It deliberately opens
+// and validates the marker on every decision so a removed or replaced mount
+// falls back to the legacy SQL contract.
+func (r *RunsRepo) ExternalCheckpointStorage() bool {
+	root, err := r.openStorageRoot()
+	if err != nil {
+		return false
+	}
+	return root.Close() == nil
+}
+
 func syncStorageDirectory(root *os.Root) error {
 	f, err := root.Open(".")
 	if err != nil {

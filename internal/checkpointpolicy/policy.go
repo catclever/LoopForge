@@ -20,7 +20,18 @@ type Limits struct {
 }
 
 func Load() (Limits, error) {
+	return load(false)
+}
+
+// LoadForStore selects bounded large defaults only after the caller has
+// validated the registered external store marker and identity.
+func LoadForStore(external bool) (Limits, error) { return load(external) }
+
+func load(external bool) (Limits, error) {
 	l := Limits{Archive: LegacyArchive, Expanded: LegacyExpanded, Entries: 100000, MinFree: 64 << 20, StoreBytes: 200 << 30, Operation: 5 * time.Minute, Restore: 10 * time.Minute, Idle: 5 * time.Minute}
+	if external {
+		l.Archive, l.Expanded, l.Entries = 4<<30, 16<<30, 500000
+	}
 	for key, dest := range map[string]*int64{"AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES": &l.Archive, "AGENTFLOW_CHECKPOINT_MAX_TAR_BYTES": &l.Expanded, "AGENTFLOW_CHECKPOINT_MIN_FREE_BYTES": &l.MinFree, "AGENTFLOW_CHECKPOINT_STORE_MAX_BYTES": &l.StoreBytes} {
 		if v := os.Getenv(key); v != "" {
 			n, err := strconv.ParseInt(v, 10, 64)
@@ -53,4 +64,13 @@ func Load() (Limits, error) {
 }
 func (l Limits) Large() bool {
 	return l.Archive > LegacyArchive || l.Expanded > LegacyExpanded || l.Entries > 100000
+}
+
+// Legacy clamps every budget to the historical SQL checkpoint contract.  It is
+// used whenever the target has not been proven to be the registered file store.
+func (l Limits) Legacy() Limits {
+	l.Archive = min(l.Archive, LegacyArchive)
+	l.Expanded = min(l.Expanded, LegacyExpanded)
+	l.Entries = min(l.Entries, 100000)
+	return l
 }
