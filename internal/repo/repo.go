@@ -77,6 +77,14 @@ func (d *deps) locking(q *gorm.DB) *gorm.DB {
 	return q
 }
 
+// lockingSkipLocked is for periodic sweeps that can revisit busy rows next tick.
+func (d *deps) lockingSkipLocked(q *gorm.DB) *gorm.DB {
+	if d.isMySQL() {
+		return q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+	}
+	return q
+}
+
 // CatalogRepo owns the reusable definitions: agents, rules, skills, MCP
 // servers, executors, sandboxes (with their Dockerfile or install), workflows,
 // repositories, sync config, schedule jobs and definition revisions.
@@ -137,11 +145,15 @@ type AssistantRepo struct {
 // run leases and workflow metrics.
 type RunsRepo struct {
 	*deps
-	assistant     *AssistantRepo
-	issues        *IssuesRepo
-	catalog       *CatalogRepo
-	runners       *RunnersRepo
-	notifications *NotificationsRepo
+	checkpointDir            string
+	checkpointStoreID        string
+	checkpointInstallationID string
+	testStorageDir           string
+	assistant                *AssistantRepo
+	issues                   *IssuesRepo
+	catalog                  *CatalogRepo
+	runners                  *RunnersRepo
+	notifications            *NotificationsRepo
 	*BotInteractionsRepo
 }
 
@@ -288,6 +300,9 @@ func Open(dsn string) (*Store, error) {
 // in-flight background goroutines fail gracefully ("sql: database is closed")
 // instead of panicking on a nil handle.
 func (s *Store) Close() {
+	if s.RunsRepo.testStorageDir != "" {
+		defer os.RemoveAll(s.RunsRepo.testStorageDir)
+	}
 	if s.DB == nil {
 		return
 	}

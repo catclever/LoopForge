@@ -76,6 +76,18 @@ func loadDotEnv() {
 	}
 }
 
+func runnerEventStorageWarning(columnType string, err error) string {
+	if err == nil {
+		switch strings.ToLower(columnType) {
+		case "mediumtext", "longtext":
+			return ""
+		case "text":
+			return "WARNING: runner_task_events.data is TEXT. Events above 65,535 bytes can be silently truncated. Back up MySQL, stop writers and apply migrations/058_runner_event_data_mediumtext.sql during maintenance."
+		}
+	}
+	return "WARNING: could not verify runner_task_events.data capacity. Check for MEDIUMTEXT or LONGTEXT before sending large Runner events."
+}
+
 func main() {
 	if runtime.RunMCPCallCLI(os.Args[1:]) {
 		return
@@ -97,6 +109,7 @@ func main() {
 	cliProvider := flag.String("cli-provider", "", "managed CLI provider to roll back")
 	cliTimeout := flag.Duration("cli-timeout", 80*time.Minute, "total managed CLI operation timeout")
 	browserImage := flag.Bool("browser-image", false, "build or pull the agent browser sidecar image, print its name and exit")
+	storageInit := flag.Bool("storage-init", false, "explicitly initialize and register AGENTFLOW_STORAGE_ROOT; exits without starting services")
 	credentialAction := flag.String("credential-action", "", "Bot credential administration: status or reencrypt; exits without starting services")
 	flag.Parse()
 	loadDotEnv()
@@ -147,6 +160,29 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	storageRoot := strings.TrimSpace(os.Getenv("AGENTFLOW_STORAGE_ROOT"))
+	legacyRoot := strings.TrimSpace(os.Getenv("AGENTFLOW_WORKSPACE_CHECKPOINT_DIR"))
+	if storageRoot != "" && legacyRoot != "" && storageRoot != legacyRoot {
+		log.Fatal("AGENTFLOW_STORAGE_ROOT and AGENTFLOW_WORKSPACE_CHECKPOINT_DIR disagree")
+	}
+	if storageRoot == "" {
+		storageRoot = legacyRoot
+	}
+	if *storageInit {
+		defer s.Close()
+		if err := s.RunsRepo.InitializeWorkspaceCheckpointDirectory(storageRoot, root); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("external storage initialized and registered")
+		return
+	}
+	if storageRoot != "" {
+		if err := s.RunsRepo.ConfigureWorkspaceCheckpointDirectory(storageRoot, root); err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		log.Print("external storage is unconfigured: legacy reads available, checkpoint/artifact writes disabled")
+	}
 	keyring, err := credcrypt.FromEnv()
 	if err != nil {
 		log.Fatal(err)
@@ -164,6 +200,12 @@ func main() {
 		log.Printf("bot credential keyring current_kid=%s", keyring.CurrentKID())
 	}
 	log.Printf("storage driver=%v database=%v role=%s", s.StorageInfo()["driver"], s.StorageInfo()["database"], role)
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 2*time.Second)
+	columnType, checkErr := s.RunnerEventDataType(checkCtx)
+	cancelCheck()
+	if warning := runnerEventStorageWarning(columnType, checkErr); warning != "" {
+		log.Print(warning)
+	}
 	database, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		log.Fatal(err)
@@ -255,9 +297,7 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 		cfg := s.SyncConfig()
 		syncSvc.ConfigureWithStore(cfg, s)
-		if cfg.AutoSyncEnabled {
-			syncSvc.StartAutoSync(s)
-		}
+		syncSvc.StartAutoSync(s)
 		syncSvc.StartMRStateSync(s)
 		notifications := notification.New(s)
 		opts := httpapi.BackgroundOptions{}

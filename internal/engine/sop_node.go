@@ -52,8 +52,17 @@ func (e *Engine) executeSOPNode(ctx context.Context, runID string, wf domain.Wor
 		fail(err)
 		return
 	}
-	if _, found := e.repo.Workflow(childID); !found {
+	childWorkflow, found := e.repo.Workflow(childID)
+	if !found {
 		fail(fmt.Errorf(lang.Text("LOOP 流程 %q 不存在", "Child LOOP %q was not found."), childID))
+		return
+	}
+	parentProject := strings.TrimSpace(parent.ExecutionContext.ProjectID)
+	if parentProject == "" {
+		parentProject = strings.TrimSpace(parent.WorkflowSnapshot.ProjectID)
+	}
+	if !nestedLOOPVisibleFor(childWorkflow, parent.WorkflowSnapshot, parentProject) {
+		fail(errors.New(lang.Text("只能在当前项目运行其私有 LOOP", "Run private LOOPs only in their own project.")))
 		return
 	}
 	// A LOOP node does not acquire a sandbox itself. Restore the checkout
@@ -328,6 +337,7 @@ func importChildArtifacts(parentID string, node domain.WorkflowNode, attempt int
 	have := map[string]bool{}
 	for _, name := range order {
 		art := latest[name]
+		art.BlobRunID = art.RunID
 		have[name] = true
 		// Keep the key stable for this handoff and within run_artifacts.id's 64 characters.
 		key := fmt.Sprintf("%q/%q/%d/%q/%q", parentID, node.ID, attempt, child.ID, name)

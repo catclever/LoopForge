@@ -587,7 +587,7 @@ type runnerTaskEventRow struct {
 	TaskID string     `gorm:"column:task_id;primaryKey;size:64"`
 	Seq    int64      `gorm:"column:seq;primaryKey"`
 	Type   string     `gorm:"column:type;size:32"`
-	Data   string     `gorm:"column:data;type:text"`
+	Data   string     `gorm:"column:data;type:mediumtext"`
 	Ts     *time.Time `gorm:"column:ts"`
 }
 
@@ -902,7 +902,7 @@ func allModels() []any {
 		workflowRow{}, syncConfigRow{}, scheduleJobRow{}, scheduleJobExecutionRow{}, scheduleJobExecutionStatRow{}, sharedScheduleVersionRow{},
 		issueRow{}, issueCommentRow{}, issueImageRow{}, issueAttachmentRow{}, taskRow{},
 		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
-		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{},
+		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{}, storageObjectRow{}, storageJobRow{}, storageStoreRow{},
 		mrDeliveryStateRow{}, definitionRevisionRow{},
 		runnerRow{}, runnerTaskRow{}, runnerTaskEventRow{}, userRunnerPrefRow{}, userProjectRunnerPrefRow{}, platformRunnerSettingsRow{},
 		assistantSessionRow{}, assistantActivityChunkRow{}, assistantTaskRow{}, assistantGenerationRow{}, assistantSessionReadRow{}, assistantPreferenceRow{}, assistantDiagnosticsRow{},

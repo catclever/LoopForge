@@ -1,26 +1,23 @@
 package repo
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"io"
 
 	"agentflow/internal/domain"
-
-	"gorm.io/gorm"
 )
 
 const artifactBlobChunkBytes = 4 << 20
 
 type runArtifactBlobRow struct {
-	RunID  string `gorm:"primaryKey;size:64"`
-	ID     string `gorm:"primaryKey;size:64"`
-	Size   int64
-	Digest string `gorm:"size:64"`
+	RunID             string `gorm:"primaryKey;size:64"`
+	ID                string `gorm:"primaryKey;size:64"`
+	Size              int64
+	Digest            string `gorm:"size:64"`
+	StorageObjectID   string `gorm:"column:storage_object_id;size:64;index;default:null"`
+	StorageGeneration int64  `gorm:"not null;default:0"`
 }
 
 func (runArtifactBlobRow) TableName() string { return "run_artifact_blobs" }
@@ -35,61 +32,7 @@ type runArtifactBlobChunk struct {
 func (runArtifactBlobChunk) TableName() string { return "run_artifact_blob_chunks" }
 
 func (r *RunsRepo) SaveArtifactBlob(ctx context.Context, runID, id string, source io.Reader) (domain.ArtifactBlob, error) {
-	var blob domain.ArtifactBlob
-	err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var err error
-		blob, err = saveArtifactBlob(tx, runID, id, source)
-		return err
-	})
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return r.ArtifactBlob(ctx, runID, id)
-	}
-	return blob, err
-}
-
-// The manifest and chunks commit together. Upload retries can find the same
-// immutable file when a completion response was lost.
-func saveArtifactBlob(tx *gorm.DB, runID, id string, source io.Reader) (domain.ArtifactBlob, error) {
-	var row runArtifactBlobRow
-	err := tx.Where("run_id = ? AND id = ?", runID, id).Take(&row).Error
-	if err == nil {
-		return row.blob(), nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return domain.ArtifactBlob{}, err
-	}
-	row = runArtifactBlobRow{RunID: runID, ID: id}
-	if err := tx.Create(&row).Error; err != nil {
-		return domain.ArtifactBlob{}, err
-	}
-	hash := sha256.New()
-	buf := bytes.NewBuffer(make([]byte, 0, artifactBlobChunkBytes))
-	source = io.LimitReader(source, domain.MaxSOPArtifactBytes+1)
-	for seq := 0; ; seq++ {
-		n, err := io.Copy(buf, io.LimitReader(source, artifactBlobChunkBytes))
-		if err != nil {
-			return domain.ArtifactBlob{}, err
-		}
-		row.Size += n
-		if row.Size > domain.MaxSOPArtifactBytes {
-			return domain.ArtifactBlob{}, domain.ErrArtifactTooLarge
-		}
-		if n > 0 {
-			if err := tx.Create(&runArtifactBlobChunk{RunID: runID, BlobID: id, Sequence: seq, Data: buf.Bytes()}).Error; err != nil {
-				return domain.ArtifactBlob{}, err
-			}
-			_, _ = hash.Write(buf.Bytes())
-			buf.Reset()
-		}
-		if n < artifactBlobChunkBytes {
-			break
-		}
-	}
-	row.Digest = hex.EncodeToString(hash.Sum(nil))
-	if err := tx.Model(&row).Updates(map[string]any{"size": row.Size, "digest": row.Digest}).Error; err != nil {
-		return domain.ArtifactBlob{}, err
-	}
-	return row.blob(), nil
+	return r.saveArtifactFile(ctx, runID, id, source)
 }
 
 func (row runArtifactBlobRow) blob() domain.ArtifactBlob {
@@ -103,9 +46,14 @@ func (r *RunsRepo) ArtifactBlob(ctx context.Context, runID, id string) (domain.A
 }
 
 func (r *RunsRepo) OpenArtifactBlob(ctx context.Context, runID, id string) (domain.ArtifactBlob, io.ReadCloser, error) {
-	blob, err := r.ArtifactBlob(ctx, runID, id)
-	if err != nil {
-		return blob, nil, err
+	var row runArtifactBlobRow
+	if err := r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row).Error; err != nil {
+		return domain.ArtifactBlob{}, nil, err
+	}
+	blob := row.blob()
+	if row.StorageObjectID != "" {
+		body, err := r.openArtifactFile(row)
+		return blob, body, err
 	}
 	rows, err := r.DB.WithContext(ctx).Model(&runArtifactBlobChunk{}).Select("data").
 		Where("run_id = ? AND blob_id = ?", runID, id).Order("sequence").Rows()

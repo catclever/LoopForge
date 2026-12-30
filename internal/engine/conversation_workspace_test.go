@@ -60,7 +60,7 @@ func TestConversationWorkspaceReusesCheckpointDuringPreviewHold(t *testing.T) {
 		sweep(now.Add(elapsed))
 	}
 	after, _ := e.repo.WorkspaceCheckpoint(id)
-	if after.SavedAt == nil || !before.SavedAt.Equal(*after.SavedAt) || before.SHA256 != after.SHA256 || before.ArchiveID != after.ArchiveID {
+	if after.SavedAt == nil || !before.SavedAt.Equal(*after.SavedAt) || before.SHA256 != after.SHA256 || before.StorageObjectID != after.StorageObjectID {
 		t.Fatalf("preview hold replaced the checkpoint: before %+v, after %+v", before, after)
 	}
 	file := filepath.Join(e.RunWorkspace(id), "README.md")
@@ -695,6 +695,8 @@ exec sleep 30
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	e, id := checkpointFixture(t)
+	// Use the host fixture above even when Docker is the default profile.
+	e.updateRun(id, func(run *domain.Run) { run.WorkflowSnapshot.SandboxProfileID = repo.TestNativeSandboxID })
 	t.Cleanup(func() {
 		_, _ = runtime.HandleBrowser(context.Background(), id, domain.BrowserRequest{Operation: "stop"})
 		_ = e.releaseRunEnvironment(id, true)
