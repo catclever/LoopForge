@@ -74,3 +74,17 @@ func TestExternalStoreDefaultsAndLegacyClamp(t *testing.T) {
 		t.Fatal(l, err)
 	}
 }
+
+func TestUnverifiedStoreCannotRaiseLegacyBudgets(t *testing.T) {
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES", "8589934592")
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_TAR_BYTES", "34359738368")
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_ENTRIES", "999999")
+	l, err := LoadForStore(false)
+	if err != nil || l.Large() {
+		t.Fatal(l, err)
+	}
+	l, err = LoadForStore(true)
+	if err != nil || !l.Large() {
+		t.Fatal(l, err)
+	}
+}

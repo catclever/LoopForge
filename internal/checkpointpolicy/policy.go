@@ -25,7 +25,13 @@ func Load() (Limits, error) {
 
 // LoadForStore selects bounded large defaults only after the caller has
 // validated the registered external store marker and identity.
-func LoadForStore(external bool) (Limits, error) { return load(external) }
+func LoadForStore(external bool) (Limits, error) {
+	l, err := load(external)
+	if !external {
+		l = l.Legacy()
+	}
+	return l, err
+}
 
 func load(external bool) (Limits, error) {
 	l := Limits{Archive: LegacyArchive, Expanded: LegacyExpanded, Entries: 100000, MinFree: 64 << 20, StoreBytes: 200 << 30, Operation: 5 * time.Minute, Restore: 10 * time.Minute, Idle: 5 * time.Minute}

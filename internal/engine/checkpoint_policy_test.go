@@ -30,7 +30,7 @@ func TestLargeCheckpointRejectsOldRunnerWithoutFallback(t *testing.T) {
 		t.Fatal(calls)
 	}
 	e.WorkspaceCheckpointTransport = func(_ context.Context, _ domain.Run, req domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
-		payload, _ := json.Marshal(domain.WorkspaceCheckpointTransfer{Protocol: 2, MaxArchive: 512 << 20, MaxExpanded: 4 << 30, MaxEntries: 100000})
+		payload, _ := json.Marshal(domain.WorkspaceCheckpointTransfer{Protocol: 2, MaxArchive: 4 << 30, MaxExpanded: 4 << 30, MaxEntries: 500000})
 		return domain.RunnerWorkspaceResponse{Payload: payload}, nil
 	}
 	if p, err := e.checkpointRunnerPolicy(t.Context(), run); err != nil || p.Protocol != 2 || p.MaxExpanded != 4<<30 {
