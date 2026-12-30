@@ -637,7 +637,13 @@ func (e *Engine) RestoreConversationWorkspaceIfNeeded(ctx context.Context, id st
 	if !ok {
 		return nil // normal activation validation reports the missing run
 	}
-	if run.WorkspaceCleanedAt.IsZero() {
+	checkpoint, saved := e.repo.WorkspaceCheckpoint(id)
+	workspaceMissing := false
+	if e.defaultExecutionRunner(run) == "" {
+		_, err := os.Stat(e.sandboxes.RunWorkspace(id))
+		workspaceMissing = os.IsNotExist(err)
+	}
+	if run.WorkspaceCleanedAt.IsZero() && (!saved || checkpoint.SavedAt == nil || !workspaceMissing) {
 		return nil
 	}
 	return e.restoreCheckpointBeforeExecution(ctx, run)

@@ -347,9 +347,9 @@ func (taskRow) TableName() string { return "tasks" }
 
 type runRow struct {
 	Kind               string     `gorm:"column:kind;size:32"`
-	ID                 string     `gorm:"column:id;primaryKey;size:64"`
+	ID                 string     `gorm:"column:id;primaryKey;size:64;index:idx_runs_created_id,priority:2"`
 	WorkflowID         string     `gorm:"column:workflow_id;index:idx_runs_workflow_updated;size:64"`
-	Status             string     `gorm:"column:status;index:idx_runs_status;index:idx_runs_quota_bucket,priority:2;size:32"`
+	Status             string     `gorm:"column:status;index:idx_runs_status;index:idx_runs_status_cleaned,priority:1;index:idx_runs_quota_bucket,priority:2;size:32"`
 	QuotaBucket        *string    `gorm:"column:quota_bucket;size:128;index:idx_runs_quota_bucket,priority:1"`
 	QuotaProjectID     *string    `gorm:"column:quota_project_id;size:64"`
 	QuotaParentRunID   *string    `gorm:"column:quota_parent_run_id;size:64"`
@@ -377,9 +377,9 @@ type runRow struct {
 	WorkspaceRoot      string     `gorm:"column:workspace_root;size:1024"`
 	WorkspaceEditorID  int64      `gorm:"column:workspace_editor_id"`
 	WorkspaceEditUntil *time.Time `gorm:"column:workspace_edit_until"`
-	WorkspaceCleaned   *time.Time `gorm:"column:workspace_cleaned_at"`
+	WorkspaceCleaned   *time.Time `gorm:"column:workspace_cleaned_at;index:idx_runs_status_cleaned,priority:2"`
 	CleanupNotBefore   *time.Time `gorm:"column:workspace_cleanup_not_before"`
-	Created            *time.Time `gorm:"column:created_at"`
+	Created            *time.Time `gorm:"column:created_at;index:idx_runs_created_id,priority:1"`
 	Updated            *time.Time `gorm:"column:updated_at"`
 }
 
@@ -439,6 +439,24 @@ type runArtifactRow struct {
 	BlobID        string     `gorm:"column:blob_id;size:64"`
 	Created       *time.Time `gorm:"column:created_at"`
 }
+
+type runArtifactVersionRow struct {
+	ID         string     `gorm:"column:id;primaryKey;size:64"`
+	ArtifactID string     `gorm:"column:artifact_id;index;size:64"`
+	RunID      string     `gorm:"column:run_id;index;size:64"`
+	SHA256     string     `gorm:"column:sha256;size:64"`
+	SizeBytes  int64      `gorm:"column:size_bytes"`
+	MediaType  string     `gorm:"column:media_type;size:128"`
+	Path       string     `gorm:"column:path;size:512"`
+	Content    string     `gorm:"column:content;type:longtext"`
+	BlobID     string     `gorm:"column:blob_id;size:64"`
+	Actor      string     `gorm:"column:actor;size:128"`
+	Reason     string     `gorm:"column:reason;type:text"`
+	Source     string     `gorm:"column:source;size:32"`
+	Created    *time.Time `gorm:"column:created_at"`
+}
+
+func (runArtifactVersionRow) TableName() string { return "run_artifact_history" }
 
 func (runArtifactRow) TableName() string { return "run_artifacts" }
 
@@ -901,8 +919,8 @@ func allModels() []any {
 		sandboxRow{},
 		workflowRow{}, syncConfigRow{}, scheduleJobRow{}, scheduleJobExecutionRow{}, scheduleJobExecutionStatRow{}, sharedScheduleVersionRow{},
 		issueRow{}, issueCommentRow{}, issueImageRow{}, issueAttachmentRow{}, taskRow{},
-		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
-		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{},
+		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactVersionRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
+		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{}, storageObjectRow{}, storageJobRow{}, storageStoreRow{}, storageTransferRow{}, storageReclaimRow{},
 		mrDeliveryStateRow{}, definitionRevisionRow{},
 		runnerRow{}, runnerTaskRow{}, runnerTaskEventRow{}, userRunnerPrefRow{}, userProjectRunnerPrefRow{}, platformRunnerSettingsRow{},
 		assistantSessionRow{}, assistantActivityChunkRow{}, assistantTaskRow{}, assistantGenerationRow{}, assistantSessionReadRow{}, assistantPreferenceRow{}, assistantDiagnosticsRow{},
