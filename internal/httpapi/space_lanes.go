@@ -57,6 +57,7 @@ type spaceLaneWorkspace struct {
 
 type spaceLane struct {
 	RunID         string               `json:"runId,omitempty"`
+	TaskID        string               `json:"taskId,omitempty"`
 	IssueID       string               `json:"issueId,omitempty"`
 	MessageID     string               `json:"messageId"`
 	WorkflowID    string               `json:"workflowId"`
@@ -67,6 +68,7 @@ type spaceLane struct {
 	OwnerID       int64                `json:"ownerId,omitempty"`
 	OwnerName     string               `json:"ownerName,omitempty"`
 	StartedAt     time.Time            `json:"startedAt"`
+	CreatedAt     time.Time            `json:"createdAt,omitempty"`
 	UpdatedAt     time.Time            `json:"updatedAt,omitempty"`
 	Nodes         []spaceLaneNode      `json:"nodes"`
 	Edges         []spaceLaneEdge      `json:"edges"`
@@ -134,6 +136,10 @@ func (h *spacesHandlers) lanes(room domain.ChatRoom, space domain.RequirementSpa
 				lane.ThreadID = t.ID
 			}
 			if run, ok := h.repo.RunView(d.RunID); ok {
+				lane.CreatedAt = run.CreatedAt
+				for _, task := range h.repo.Tasks() {
+					if task.RunID == d.RunID { lane.TaskID = task.ID; break }
+				}
 				fillLane(&lane, run, agentName)
 				lane.Workspace = h.laneWorkspace(run)
 			}
