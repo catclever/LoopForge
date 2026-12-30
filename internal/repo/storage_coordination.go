@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -13,6 +14,17 @@ import (
 var ErrStorageBusy = errors.New("storage is in use, restoring, pinned, held for backup, or under maintenance")
 
 const storageGuardTTL = 2 * time.Minute
+
+// Storage guard rows are inserted and closed through the phase index. Under
+// MySQL's default REPEATABLE READ, those statements can retain next-key gap
+// locks and deadlock with a concurrent close/insert pair. READ COMMITTED
+// keeps the lease transaction's row locks while avoiding those gap locks.
+func storageGuardTxOptions(tx *gorm.DB) []*sql.TxOptions {
+	if tx.Dialector.Name() == "mysql" {
+		return []*sql.TxOptions{{Isolation: sql.LevelReadCommitted}}
+	}
+	return nil
+}
 
 func storageClock(tx *gorm.DB) (time.Time, error) {
 	if tx.Dialector.Name() != "mysql" {
@@ -149,7 +161,7 @@ func (r *RunsRepo) beginStorageGuard(ctx context.Context, id, kind, object strin
 			}
 			guard.deadline = time.Now().Add(storageGuardTTL)
 			return nil
-		})
+		}, storageGuardTxOptions(r.DB)...)
 	})
 	return guard, err
 }
@@ -178,7 +190,7 @@ func (g *storageGuard) check(ctx context.Context) error {
 			}
 			g.deadline = time.Now().Add(storageGuardTTL)
 			return nil
-		})
+		}, storageGuardTxOptions(g.repo.DB)...)
 	})
 }
 func (g *storageGuard) fence(tx *gorm.DB) error {
@@ -209,7 +221,9 @@ func (g *storageGuard) Close() error {
 	}
 	g.closed = true
 	return RetryDeadlock(func() error {
-		return g.repo.DB.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ?", g.token, "active").Update("phase", "closed").Error
+		return g.repo.DB.Transaction(func(tx *gorm.DB) error {
+			return tx.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ?", g.token, "active").Update("phase", "closed").Error
+		}, storageGuardTxOptions(g.repo.DB)...)
 	})
 }
 
