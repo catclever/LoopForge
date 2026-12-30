@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"context"
 	"errors"
 	"fmt"
@@ -505,7 +506,11 @@ func (e *Engine) claimIdleConversationWorkspace(run domain.Run, now time.Time) (
 		needsSave = heldWorkspaceCheckpointNeedsSave(meta, idleSince, now)
 	}
 	if needsSave {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		limits, policyErr := checkpointpolicy.Load()
+		if policyErr != nil {
+			return true, false, nil, policyErr
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limits.Operation)
 		defer cancel()
 		ctx = WithConversationWorkspaceToken(ctx, token, run.ID)
 		var previous *repo.WorkspaceCheckpoint

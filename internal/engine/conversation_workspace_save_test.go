@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ func TestBackgroundWorkspaceSaveIsPreemptedByAnotherInstance(t *testing.T) {
 	var exporting atomic.Bool
 	transport := func(ctx context.Context, _ domain.Run, request domain.RunnerWorkspaceRequest) (domain.RunnerWorkspaceResponse, error) {
 		switch request.Operation {
+		case domain.RunnerWorkspaceOperationCheckpointCapabilities:
+			payload, _ := json.Marshal(domain.WorkspaceCheckpointTransfer{Protocol: 2, MaxArchive: 4 << 30, MaxExpanded: 16 << 30, MaxEntries: 500000})
+			return domain.RunnerWorkspaceResponse{Payload: payload}, nil
 		case domain.RunnerWorkspaceOperationCheckpointExport:
 			exporting.Store(true)
 			close(entered)

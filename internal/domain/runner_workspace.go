@@ -6,38 +6,39 @@ import (
 )
 
 const (
-	RunnerWorkspaceOperationCheckpointStatus  = "checkpoint_status"
-	RunnerWorkspaceOperationCheckpointExport  = "checkpoint_export"
-	RunnerWorkspaceOperationCheckpointRead    = "checkpoint_read"
-	RunnerWorkspaceOperationCheckpointClose   = "checkpoint_close"
-	RunnerWorkspaceOperationCheckpointUpload  = "checkpoint_upload"
-	RunnerWorkspaceOperationCheckpointAppend  = "checkpoint_append"
-	RunnerWorkspaceOperationCheckpointCommit  = "checkpoint_commit"
-	RunnerWorkspaceOperationArtifacts         = "restore_artifacts" // additive, never replaces existing files
-	RunnerWorkspaceOperationReclaim           = "reclaim"           // service-only worker reclamation
-	RunnerWorkspaceOperationCheckpoint        = "checkpoint"
-	RunnerWorkspaceOperationRestore           = "restore"
-	RunnerWorkspaceOperationPrepare           = "prepare"
-	RunnerWorkspaceOperationPreparationStatus = "preparation_status"
-	RunnerWorkspaceOperationPreparationRecord = "preparation_record"
-	RunnerWorkspaceOperationTerminal          = "terminal"
-	RunnerWorkspaceOperationWrite             = "write"
-	RunnerWorkspaceOperationInfo              = "info"
-	RunnerWorkspaceOperationTree              = "tree"
-	RunnerWorkspaceOperationFile              = "file"
-	RunnerWorkspaceOperationDiff              = "diff"
-	RunnerWorkspaceOperationReviewDiff        = "review_diff"
-	RunnerWorkspaceOperationSearch            = "search"
-	RunnerWorkspaceOperationLog               = "log"
-	RunnerWorkspaceOperationCommit            = "commit"
-	RunnerWorkspaceOperationBrowser           = "browser"
-	RunnerWorkspaceOperationPreviewService    = "preview_service"
-	RunnerWorkspaceOperationCheckouts         = "checkouts"
-	RunnerWorkspaceOperationMaintenance       = "maintenance"
-	RunnerWorkspaceOperationRootSettings      = "workspace_root_settings"
-	RunnerWorkspaceOperationLoginModels       = "login_models"
-	RunnerWorkspaceOperationSSHHostKeyProbe   = "ssh_host_key_probe"
-	RunnerWorkspaceOperationConversationCLI   = "conversation_process"
+	RunnerWorkspaceOperationCheckpointCapabilities = "checkpoint_capabilities"
+	RunnerWorkspaceOperationCheckpointStatus       = "checkpoint_status"
+	RunnerWorkspaceOperationCheckpointExport       = "checkpoint_export"
+	RunnerWorkspaceOperationCheckpointRead         = "checkpoint_read"
+	RunnerWorkspaceOperationCheckpointClose        = "checkpoint_close"
+	RunnerWorkspaceOperationCheckpointUpload       = "checkpoint_upload"
+	RunnerWorkspaceOperationCheckpointAppend       = "checkpoint_append"
+	RunnerWorkspaceOperationCheckpointCommit       = "checkpoint_commit"
+	RunnerWorkspaceOperationArtifacts              = "restore_artifacts" // additive, never replaces existing files
+	RunnerWorkspaceOperationReclaim                = "reclaim"           // service-only worker reclamation
+	RunnerWorkspaceOperationCheckpoint             = "checkpoint"
+	RunnerWorkspaceOperationRestore                = "restore"
+	RunnerWorkspaceOperationPrepare                = "prepare"
+	RunnerWorkspaceOperationPreparationStatus      = "preparation_status"
+	RunnerWorkspaceOperationPreparationRecord      = "preparation_record"
+	RunnerWorkspaceOperationTerminal               = "terminal"
+	RunnerWorkspaceOperationWrite                  = "write"
+	RunnerWorkspaceOperationInfo                   = "info"
+	RunnerWorkspaceOperationTree                   = "tree"
+	RunnerWorkspaceOperationFile                   = "file"
+	RunnerWorkspaceOperationDiff                   = "diff"
+	RunnerWorkspaceOperationReviewDiff             = "review_diff"
+	RunnerWorkspaceOperationSearch                 = "search"
+	RunnerWorkspaceOperationLog                    = "log"
+	RunnerWorkspaceOperationCommit                 = "commit"
+	RunnerWorkspaceOperationBrowser                = "browser"
+	RunnerWorkspaceOperationPreviewService         = "preview_service"
+	RunnerWorkspaceOperationCheckouts              = "checkouts"
+	RunnerWorkspaceOperationMaintenance            = "maintenance"
+	RunnerWorkspaceOperationRootSettings           = "workspace_root_settings"
+	RunnerWorkspaceOperationLoginModels            = "login_models"
+	RunnerWorkspaceOperationSSHHostKeyProbe        = "ssh_host_key_probe"
+	RunnerWorkspaceOperationConversationCLI        = "conversation_process"
 )
 
 // RunnerSSHKnownHostsWireLimit is the encoded allowance for the optional
@@ -168,11 +169,15 @@ type WorkspaceImageBuildProgress struct {
 }
 
 type WorkspaceCheckpointTransfer struct {
-	ID     string `json:"id,omitempty"`
-	Size   int64  `json:"size,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
-	Offset int64  `json:"offset,omitempty"`
-	Data   []byte `json:"data,omitempty"`
+	Protocol    int    `json:"protocol,omitempty"`
+	MaxArchive  int64  `json:"maxArchive,omitempty"`
+	MaxExpanded int64  `json:"maxExpanded,omitempty"`
+	MaxEntries  int    `json:"maxEntries,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	Offset      int64  `json:"offset,omitempty"`
+	Data        []byte `json:"data,omitempty"`
 }
 
 func (r RunnerWorkspaceRequest) IsBrowserPreview() bool {
@@ -205,7 +210,7 @@ func IsCancelableRunnerWorkspaceOperation(op string) bool {
 
 func IsWorkspaceCheckpointTransferOperation(op string) bool {
 	switch op {
-	case RunnerWorkspaceOperationCheckpointExport, RunnerWorkspaceOperationCheckpointRead, RunnerWorkspaceOperationCheckpointClose, RunnerWorkspaceOperationCheckpointUpload, RunnerWorkspaceOperationCheckpointAppend, RunnerWorkspaceOperationCheckpointCommit:
+	case RunnerWorkspaceOperationCheckpointCapabilities, RunnerWorkspaceOperationCheckpointExport, RunnerWorkspaceOperationCheckpointRead, RunnerWorkspaceOperationCheckpointClose, RunnerWorkspaceOperationCheckpointUpload, RunnerWorkspaceOperationCheckpointAppend, RunnerWorkspaceOperationCheckpointCommit:
 		return true
 	}
 	return false

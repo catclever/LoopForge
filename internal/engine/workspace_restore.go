@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"agentflow/internal/checkpointpolicy"
 	"context"
 	"errors"
 	"fmt"
@@ -76,9 +77,14 @@ func (e *Engine) StartWorkspaceRestore(id string) (domain.WorkspaceRestoreStatus
 }
 
 func (e *Engine) restoreWorkspaceInBackground(id, token string) {
-	// Workspace-use leases last 15 minutes. Keep the whole operation bounded
-	// below that TTL, including retries while an older Runner RPC finishes.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// Long restores renew their workspace lease while retaining a finite total
+	// budget, including retries while an older Runner RPC finishes.
+	limits, policyErr := checkpointpolicy.Load()
+	if policyErr != nil {
+		_ = e.repo.FinishWorkspaceRestore(id, token, time.Now().UTC(), policyErr.Error())
+		return
+	}
+	ctx, cancel := e.checkpointLeaseContext(context.Background(), id, token, limits.Restore)
 	defer cancel()
 	ctx = WithConversationWorkspaceToken(ctx, token, id)
 	var err error

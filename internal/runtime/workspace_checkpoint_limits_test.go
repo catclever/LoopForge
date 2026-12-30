@@ -90,7 +90,7 @@ func TestCheckpointTransferLimitRejectsBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	p.items = map[string]*checkpointTransfer{"transfer": {runID: "run", root: root, mode: domain.RunnerWorkspaceOperationCheckpointUpload, file: file, used: time.Now(), info: domain.WorkspaceCheckpointTransfer{Size: 8 << 20}}}
+	p.items = map[string]*checkpointTransfer{"transfer": {runID: "run", root: root, mode: domain.RunnerWorkspaceOperationCheckpointUpload, file: file, used: time.Now(), expires: time.Now().Add(time.Minute), info: domain.WorkspaceCheckpointTransfer{Size: 8 << 20}}}
 	_, err = p.handle(context.Background(), root, domain.RunnerWorkspaceRequest{RunID: "run", Operation: domain.RunnerWorkspaceOperationCheckpointAppend, CheckpointTransfer: &domain.WorkspaceCheckpointTransfer{ID: "transfer", Data: make([]byte, WorkspaceCheckpointChunkBytes+1)}})
 	if !errors.As(err, &limit) || limit.Stage != "transfer chunk" || limit.Limit != WorkspaceCheckpointChunkBytes {
 		t.Fatalf("wrong chunk error: %v", err)

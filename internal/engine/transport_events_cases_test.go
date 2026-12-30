@@ -463,6 +463,10 @@ func TestLocalWorkspaceCheckpointMoreBranches(t *testing.T) {
 }
 
 func TestCheckpointStreamLegacyErrorsAndResponseMapping(t *testing.T) {
+	// This test specifically exercises unnegotiated legacy Runner fallback.
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES", "536870912")
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_TAR_BYTES", "2147483648")
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_ENTRIES", "100000")
 	if err := workspaceCheckpointResponseError(domain.RunnerWorkspaceResponse{}); err != nil {
 		t.Fatal(err)
 	}
