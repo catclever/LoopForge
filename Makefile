@@ -57,6 +57,7 @@ clean-mysql:
 build: build-chatbot
 	mkdir -p bin
 	GOCACHE=$(GOCACHE) go build -o bin/agentflow ./cmd/agentflow
+	GOCACHE=$(GOCACHE) go build -o bin/agentflow-storage ./cmd/agentflow-storage
 	GOCACHE=$(GOCACHE) go build -o bin/agentflow-mcp ./cmd/agentflow-mcp
 	GOCACHE=$(GOCACHE) go build -o bin/agentflow-runner ./cmd/agentflow-runner
 	$(MAKE) build-gate-mcp
