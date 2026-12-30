@@ -440,6 +440,24 @@ type runArtifactRow struct {
 	Created       *time.Time `gorm:"column:created_at"`
 }
 
+type runArtifactVersionRow struct {
+	ID         string     `gorm:"column:id;primaryKey;size:64"`
+	ArtifactID string     `gorm:"column:artifact_id;index;size:64"`
+	RunID      string     `gorm:"column:run_id;index;size:64"`
+	SHA256     string     `gorm:"column:sha256;size:64"`
+	SizeBytes  int64      `gorm:"column:size_bytes"`
+	MediaType  string     `gorm:"column:media_type;size:128"`
+	Path       string     `gorm:"column:path;size:512"`
+	Content    string     `gorm:"column:content;type:longtext"`
+	BlobID     string     `gorm:"column:blob_id;size:64"`
+	Actor      string     `gorm:"column:actor;size:128"`
+	Reason     string     `gorm:"column:reason;type:text"`
+	Source     string     `gorm:"column:source;size:32"`
+	Created    *time.Time `gorm:"column:created_at"`
+}
+
+func (runArtifactVersionRow) TableName() string { return "run_artifact_history" }
+
 func (runArtifactRow) TableName() string { return "run_artifacts" }
 
 type runEvalRow struct {
@@ -901,7 +919,7 @@ func allModels() []any {
 		sandboxRow{},
 		workflowRow{}, syncConfigRow{}, scheduleJobRow{}, scheduleJobExecutionRow{}, scheduleJobExecutionStatRow{}, sharedScheduleVersionRow{},
 		issueRow{}, issueCommentRow{}, issueImageRow{}, issueAttachmentRow{}, taskRow{},
-		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
+		runAdmissionLockRow{}, runRow{}, runNodeRow{}, runEventRow{}, runTelemetryRow{}, runLogRow{}, runArtifactRow{}, runArtifactVersionRow{}, runArtifactBlobRow{}, runArtifactBlobChunk{}, runEvalRow{}, runIssueAssetRow{},
 		runPreviewRow{}, previewSessionRow{}, previewBlobRow{}, WorkspaceCheckpoint{}, workspaceCheckpointChunk{}, storageObjectRow{}, storageJobRow{}, storageStoreRow{},
 		mrDeliveryStateRow{}, definitionRevisionRow{},
 		runnerRow{}, runnerTaskRow{}, runnerTaskEventRow{}, userRunnerPrefRow{}, userProjectRunnerPrefRow{}, platformRunnerSettingsRow{},
