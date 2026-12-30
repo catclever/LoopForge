@@ -55,6 +55,10 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
   app.router.get('/api/workflows', app.evaluate('structuredClone(state.data.workflows)'));
   app.router.get('/api/agents', app.evaluate('structuredClone(state.data.agents)'));
   app.router.get('/api/runs/run-x/artifacts/art-1', '# Report\\n\\n```js\\nconsole.log("ok")\\n```');
+  app.router.put('/api/runs/run-x/artifact-edit/art-1/content', ({body}) => ({
+    artifact: {id:'art-1',name:'report.md',path:'out/report.md',attempt:2,size:body.content.length,sha256:'newsha',mediaType:'text/markdown',canEdit:true,workspaceAvailable:true},
+    history_id:'history-1',previous_sha256:'abcdef',affected:'future_downstream_only',message:'仅影响之后新启动的下游节点'
+  }));
   app.router.get('/api/runs/run-x/artifacts/art-zip', 'PK\u0003\u0004\u0000\u0000# not markdown');
   app.router.get('/api/runs/run-x/artifacts/art-ndjson', '{"id":1}\n');
   app.router.get('/api/runs/child-1', {
@@ -191,6 +195,21 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
   const artifactModal = app.document.querySelector('#artifactModal');
   assert.equal(artifactModal.open, true);
   assert.match(app.document.querySelector('#artifactPreview').textContent, /Report/);
+  const editButton=artifactModal.querySelector('[data-edit-artifact]');
+  assert.ok(editButton, 'editable text artifact should expose edit action');
+  editButton.click();
+  const editor=artifactModal.querySelector('[data-artifact-editor]');
+  assert.ok(editor, 'edit mode should render textarea');
+  editor.value='# Updated'; editor.dispatchEvent(new app.window.Event('input',{bubbles:true}));
+  assert.ok(artifactModal.querySelector('[data-save-artifact-edit]'));
+  artifactModal.querySelector('[data-save-artifact-edit]').click();
+  for(let i=0;i<20&&!app.router.calls.some(c=>c.path.endsWith('/artifact-edit/art-1/content'));i++)await new Promise(resolve=>setTimeout(resolve,10));
+  await new Promise(resolve=>setTimeout(resolve,25));
+  const editCall=app.router.calls.find(c=>c.path.endsWith('/artifact-edit/art-1/content'));
+  assert.deepEqual(editCall.body,{base_sha256:'abcdef',content:'# Updated'});
+  assert.equal(editCall.body.base_sha256,'abcdef');
+  assert.equal(editCall.body.content,'# Updated');
+  artifactModal.querySelector('#artifactToastContainer')?.replaceChildren();
   Object.defineProperty(app.window, 'isSecureContext', { value: true });
   const copyArtifact = artifactModal.querySelector('[data-copy-artifact]');
   await copyArtifact.onclick();
@@ -206,7 +225,7 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
   copyArtifact.focus();
   try {
     await copyArtifact.onclick();
-    assert.match(fallbackText, /# Report/);
+    assert.match(fallbackText, /# Updated/);
     assert.equal(artifactModal.querySelector('textarea'), null);
     assert.equal(app.document.activeElement, copyArtifact);
   } finally {
@@ -214,7 +233,7 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
     app.document.execCommand = execCommand;
   }
   app.document.querySelector('#artifactPreview [data-mode="source"]')?.click();
-  assert.match(app.document.querySelector('#artifactPreview .artifact-content').textContent, /console\.log/);
+  assert.match(app.document.querySelector('#artifactPreview .artifact-content').textContent, /# Updated/);
   const downloads = [];
   const clickAnchor = app.window.HTMLAnchorElement.prototype.click;
   app.window.HTMLAnchorElement.prototype.click = function () { downloads.push([this.getAttribute('href'), this.download]); };
