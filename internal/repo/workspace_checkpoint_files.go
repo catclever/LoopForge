@@ -100,7 +100,7 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 			}
 		}
 		values := map[string]any{
-			"storage_object_id": object.ID, "storage_generation": before.StorageGeneration + 1,
+			"storage_reclaimed_at": nil, "storage_object_id": object.ID, "storage_generation": before.StorageGeneration + 1,
 			"archive_bytes": object.CompressedBytes, "archive_chunks": 0, "sha256": object.SHA256,
 			"saved_at": savedAt, "error": "", "save_failures": 0, "save_retry_at": nil,
 		}
@@ -108,6 +108,10 @@ func (r *RunsRepo) saveWorkspaceCheckpointFile(ctx context.Context, runID, token
 		// locator only after the external file has been durably published.
 		if current.RunnerLocal() || current.Expired() {
 			values["archive_id"] = ""
+		}
+		if current.StorageReclaimedAt != nil {
+			values["restore_status"], values["restore_error"], values["restore_started"] = "", "", nil
+
 		}
 		result := tx.Model(&WorkspaceCheckpoint{}).Where("run_id = ? AND lease_token = ? AND storage_generation = ?", runID, token, before.StorageGeneration).Updates(values)
 		if result.Error != nil {

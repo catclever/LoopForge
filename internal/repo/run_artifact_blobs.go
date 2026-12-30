@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"time"
 
 	"agentflow/internal/domain"
 )
@@ -14,12 +15,13 @@ import (
 const artifactBlobChunkBytes = 4 << 20
 
 type runArtifactBlobRow struct {
-	RunID             string `gorm:"primaryKey;size:64"`
-	ID                string `gorm:"primaryKey;size:64"`
-	Size              int64
-	Digest            string `gorm:"size:64"`
-	StorageObjectID   string `gorm:"column:storage_object_id;size:64;index;default:null"`
-	StorageGeneration int64  `gorm:"not null;default:0"`
+	StorageReclaimedAt *time.Time
+	RunID              string `gorm:"primaryKey;size:64"`
+	ID                 string `gorm:"primaryKey;size:64"`
+	Size               int64
+	Digest             string `gorm:"size:64"`
+	StorageObjectID    string `gorm:"column:storage_object_id;size:64;index;default:null"`
+	StorageGeneration  int64  `gorm:"not null;default:0"`
 }
 
 func (runArtifactBlobRow) TableName() string { return "run_artifact_blobs" }
@@ -44,6 +46,9 @@ func (row runArtifactBlobRow) blob() domain.ArtifactBlob {
 func (r *RunsRepo) ArtifactBlob(ctx context.Context, runID, id string) (domain.ArtifactBlob, error) {
 	var row runArtifactBlobRow
 	err := r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row).Error
+	if err == nil && row.StorageReclaimedAt != nil {
+		return domain.ArtifactBlob{}, ErrStorageReclaimed
+	}
 	return row.blob(), err
 }
 
@@ -53,6 +58,9 @@ func (r *RunsRepo) OpenArtifactBlob(ctx context.Context, runID, id string) (doma
 		var row runArtifactBlobRow
 		if err := r.DB.WithContext(ctx).Where("run_id = ? AND id = ?", runID, id).Take(&row).Error; err != nil {
 			return nil, err
+		}
+		if row.StorageReclaimedAt != nil {
+			return nil, ErrStorageReclaimed
 		}
 		blob = row.blob()
 		if row.StorageObjectID != "" {
