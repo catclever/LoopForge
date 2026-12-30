@@ -100,54 +100,56 @@ func (r *RunsRepo) beginStorageGuard(ctx context.Context, id, kind, object strin
 		return nil, err
 	}
 	guard := &storageGuard{repo: r, token: token, ids: ids}
-	err = r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		now, err := storageClock(tx)
-		if err != nil {
-			return err
-		}
-		until := now.Add(storageGuardTTL)
-		for _, owner := range ids {
-			row, err := r.rawStorageRun(tx, owner)
+	err = RetryDeadlock(func() error {
+		return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			now, err := storageClock(tx)
 			if err != nil {
 				return err
 			}
-			if err := storageMaintenanceBlocked(tx, owner); err != nil {
-				return err
-			}
-			if kind == "maintenance" {
-				if row.Status == "running" || row.Status == "queued" || row.LeaseUntil != nil && row.LeaseUntil.After(now) {
-					return ErrStorageBusy
-				}
-				var cp WorkspaceCheckpoint
-				err := tx.Omit("archive").Where("run_id = ?", owner).Take(&cp).Error
-				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return err
-				}
-				if cp.RestoreStatus == "restoring" || cp.LeaseUntil != nil && cp.LeaseUntil.After(now) {
-					return ErrStorageBusy
-				}
-				busy, err := workspaceSOPRunExists(r.workspaceSOPRuns(tx, owner, []string{"running", "queued"}))
+			until := now.Add(storageGuardTTL)
+			for _, owner := range ids {
+				row, err := r.rawStorageRun(tx, owner)
 				if err != nil {
 					return err
 				}
-				if busy {
-					return ErrStorageBusy
+				if err := storageMaintenanceBlocked(tx, owner); err != nil {
+					return err
 				}
-				if err := storageHoldsBlocked(tx, owner, token); err != nil {
+				if kind == "maintenance" {
+					if row.Status == "running" || row.Status == "queued" || row.LeaseUntil != nil && row.LeaseUntil.After(now) {
+						return ErrStorageBusy
+					}
+					var cp WorkspaceCheckpoint
+					err := tx.Omit("archive").Where("run_id = ?", owner).Take(&cp).Error
+					if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					if cp.RestoreStatus == "restoring" || cp.LeaseUntil != nil && cp.LeaseUntil.After(now) {
+						return ErrStorageBusy
+					}
+					busy, err := workspaceSOPRunExists(r.workspaceSOPRuns(tx, owner, []string{"running", "queued"}))
+					if err != nil {
+						return err
+					}
+					if busy {
+						return ErrStorageBusy
+					}
+					if err := storageHoldsBlocked(tx, owner, token); err != nil {
+						return err
+					}
+				}
+				jobID, err := storageID("pin-")
+				if err != nil {
+					return err
+				}
+				job := storageJobRow{ID: jobID, Kind: kind, OwnerID: owner, ObjectID: object, Phase: "active", LeaseToken: token, LeaseUntil: &until, CreatedAt: now, UpdatedAt: now}
+				if err := tx.Create(&job).Error; err != nil {
 					return err
 				}
 			}
-			jobID, err := storageID("pin-")
-			if err != nil {
-				return err
-			}
-			job := storageJobRow{ID: jobID, Kind: kind, OwnerID: owner, ObjectID: object, Phase: "active", LeaseToken: token, LeaseUntil: &until, CreatedAt: now, UpdatedAt: now}
-			if err := tx.Create(&job).Error; err != nil {
-				return err
-			}
-		}
-		guard.deadline = time.Now().Add(storageGuardTTL)
-		return nil
+			guard.deadline = time.Now().Add(storageGuardTTL)
+			return nil
+		})
 	})
 	return guard, err
 }
@@ -160,21 +162,23 @@ func (g *storageGuard) check(ctx context.Context) error {
 	if time.Until(g.deadline) > storageGuardTTL/2 {
 		return ctx.Err()
 	}
-	return g.repo.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		now, err := storageClock(tx)
-		if err != nil {
-			return err
-		}
-		until := now.Add(storageGuardTTL)
-		res := tx.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ? AND lease_until > ?", g.token, "active", now).Update("lease_until", until)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected != int64(len(g.ids)) {
-			return ErrStorageBusy
-		}
-		g.deadline = time.Now().Add(storageGuardTTL)
-		return nil
+	return RetryDeadlock(func() error {
+		return g.repo.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			now, err := storageClock(tx)
+			if err != nil {
+				return err
+			}
+			until := now.Add(storageGuardTTL)
+			res := tx.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ? AND lease_until > ?", g.token, "active", now).Update("lease_until", until)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != int64(len(g.ids)) {
+				return ErrStorageBusy
+			}
+			g.deadline = time.Now().Add(storageGuardTTL)
+			return nil
+		})
 	})
 }
 func (g *storageGuard) fence(tx *gorm.DB) error {
@@ -204,7 +208,9 @@ func (g *storageGuard) Close() error {
 		return nil
 	}
 	g.closed = true
-	return g.repo.DB.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ?", g.token, "active").Update("phase", "closed").Error
+	return RetryDeadlock(func() error {
+		return g.repo.DB.Model(&storageJobRow{}).Where("lease_token = ? AND phase = ?", g.token, "active").Update("phase", "closed").Error
+	})
 }
 
 type storagePinnedReader struct {

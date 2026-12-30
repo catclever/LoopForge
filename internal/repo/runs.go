@@ -1304,6 +1304,14 @@ func (r *RunsRepo) writeRunOnce(run domain.Run, lockKey string, guard ...runWrit
 		opts = r.admissionTxOptions()
 	}
 	return r.DB.Transaction(func(tx *gorm.DB) error {
+		if workspaceAdmission {
+			ownerID := run.ExecutionContext.WorkspaceRunID
+			if ownerID != "" && ownerID != run.ID {
+				if _, err := r.takeRunForUpdate(tx, ownerID); err != nil {
+					return err
+				}
+			}
+		}
 		if lockKey != "" {
 			if err := lockAdmissionGate(r.deps, tx, lockKey); err != nil {
 				return err
