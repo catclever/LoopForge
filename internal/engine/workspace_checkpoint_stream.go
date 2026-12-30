@@ -197,7 +197,7 @@ func (e *Engine) beginCheckpointExport(ctx context.Context, run domain.Run) (dom
 	return response, nil
 }
 func (e *Engine) downloadConversationCheckpoint(ctx context.Context, run domain.Run, destination io.Writer) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(e.repo.ExternalCheckpointStorage())
 	if err != nil {
 		return err
 	}
@@ -337,7 +337,7 @@ func legacyCheckpointMissingPath(message string) bool {
 }
 
 func (e *Engine) restoreConversationCheckpoint(ctx context.Context, run domain.Run, root string) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(e.repo.ExternalCheckpointStorage())
 	if err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func (w workspaceCheckpointContextWriter) Write(data []byte) (int, error) {
 // Large policy requires an explicit end-to-end capability handshake, even when
 // a highly compressible archive would fit the legacy compressed byte limit.
 func (e *Engine) checkpointRunnerPolicy(ctx context.Context, run domain.Run) (*domain.WorkspaceCheckpointTransfer, error) {
-	l, err := checkpointpolicy.Load()
+	l, err := checkpointpolicy.LoadForStore(e.repo.ExternalCheckpointStorage())
 	if err != nil {
 		return nil, err
 	}

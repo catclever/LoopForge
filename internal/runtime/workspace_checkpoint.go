@@ -103,7 +103,7 @@ func CreateWorkspaceCheckpoint(root string) ([]byte, error) {
 
 func CreateWorkspaceCheckpointContext(ctx context.Context, root string) ([]byte, error) {
 	var buffer bytes.Buffer
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func CreateWorkspaceCheckpointTo(root string, destination io.Writer) error {
 }
 
 func CreateWorkspaceCheckpointToContext(ctx context.Context, root string, destination io.Writer) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ func createWorkspaceCheckpointWithLimits(ctx context.Context, root string, desti
 		largest = recordCheckpointFile(largest, path, header.Size)
 		entries++
 		if entries > limits.Entries {
-			return checkpointLimit("archive entries", limits.Entries, int64(entries), "entries")
+			return checkpointLimit("archive entries", int64(limits.Entries), int64(entries), "entries")
 		}
 		expanded += header.Size
 		if expanded > limits.Expanded {
@@ -511,7 +511,7 @@ func RestoreWorkspaceCheckpoint(root string, content []byte) error {
 	if len(content) == 0 {
 		return fmt.Errorf("invalid workspace checkpoint size")
 	}
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}
@@ -522,14 +522,14 @@ func RestoreWorkspaceCheckpoint(root string, content []byte) error {
 }
 
 func RestoreWorkspaceCheckpointFrom(root string, source io.Reader) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}
 	return restoreWorkspaceCheckpointWithLimits(context.Background(), root, source, limits)
 }
 func RestoreWorkspaceCheckpointFromContext(ctx context.Context, root string, source io.Reader) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}
@@ -627,7 +627,7 @@ func unpackWorkspaceCheckpoint(base *os.Root, source io.Reader, limits checkpoin
 			return nil, fmt.Errorf("invalid checkpoint entry: %s", path)
 		}
 		if len(seen) >= limits.Entries {
-			return nil, checkpointLimit("archive entries", limits.Entries, int64(len(seen)+1), "entries")
+			return nil, checkpointLimit("archive entries", int64(limits.Entries), int64(len(seen)+1), "entries")
 		}
 		seen[path] = true
 		expanded += header.Size
@@ -683,7 +683,7 @@ func unpackWorkspaceCheckpoint(base *os.Root, source io.Reader, limits checkpoin
 // the staging root. Regular file content is read from reader, which must be
 // positioned at the entry body.
 func restoreCheckpointEntry(base *os.Root, path string, header *tar.Header, reader io.Reader) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}
@@ -741,7 +741,7 @@ func ValidateWorkspaceCheckpoint(content []byte) error {
 	return ValidateWorkspaceCheckpointFrom(bytes.NewReader(content))
 }
 func ValidateWorkspaceCheckpointFrom(source io.Reader) error {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return err
 	}

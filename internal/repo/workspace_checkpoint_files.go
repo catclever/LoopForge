@@ -164,7 +164,7 @@ func (r *RunsRepo) stageStorageObject(ctx context.Context, kind, owner string, s
 		return object, err
 	}
 	defer func() { f.Close(); root.Remove(name) }()
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(r.ExternalCheckpointStorage())
 	if err != nil {
 		return object, err
 	}
@@ -239,7 +239,7 @@ func publishStorageMetadata(tx *gorm.DB, id string) error {
 }
 
 func (r *RunsRepo) openWorkspaceCheckpointFile(item WorkspaceCheckpoint) (io.ReadCloser, error) {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(r.ExternalCheckpointStorage())
 	if err != nil {
 		return nil, err
 	}

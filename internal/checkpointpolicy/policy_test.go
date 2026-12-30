@@ -58,3 +58,19 @@ func TestDiskBudgetQuotaWatermarkAndLock(t *testing.T) {
 		t.Fatal("watermark bypass")
 	}
 }
+
+func TestExternalStoreDefaultsAndLegacyClamp(t *testing.T) {
+	l, err := LoadForStore(true)
+	if err != nil || l.Archive != 4<<30 || l.Expanded != 16<<30 || l.Entries != 500000 {
+		t.Fatal(l, err)
+	}
+	legacy := l.Legacy()
+	if legacy.Large() || legacy.Archive != LegacyArchive || legacy.Expanded != LegacyExpanded {
+		t.Fatal(legacy)
+	}
+	t.Setenv("AGENTFLOW_CHECKPOINT_MAX_COMPRESSED_BYTES", "12345")
+	l, err = LoadForStore(true)
+	if err != nil || l.Archive != 12345 {
+		t.Fatal(l, err)
+	}
+}

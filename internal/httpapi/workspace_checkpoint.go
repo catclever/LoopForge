@@ -12,7 +12,12 @@ func (h *runsHandlers) workspaceCheckpoint(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "运行不存在"})
 		return
 	}
-	if _, allowed := h.projectRunUser(c, run.ExecutionContext.ProjectID); !allowed {
+	user, allowed := h.projectRunUser(c, run.ExecutionContext.ProjectID)
+	if !allowed {
+		return
+	}
+	if !h.workspaceEditAllowed(c.Request, run, user.ID) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "无工作区写权限"})
 		return
 	}
 	if !run.WorkspaceCleanedAt.IsZero() {

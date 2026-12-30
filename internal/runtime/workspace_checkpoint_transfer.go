@@ -67,7 +67,7 @@ func (p *CheckpointTransfers) Sweep(now time.Time) {
 	defer p.mu.Unlock()
 	for id, item := range p.items {
 		if item.mu.TryLock() {
-			limits, err := checkpointpolicy.Load()
+			limits, err := checkpointpolicy.LoadForStore(true)
 			if err != nil || now.Sub(item.used) > limits.Idle || now.After(item.expires) {
 				item.file.Close()
 				removeCheckpointFile(item.file)
@@ -91,7 +91,7 @@ func (p *CheckpointTransfers) Close() {
 }
 
 func (p *CheckpointTransfers) Handle(ctx context.Context, root string, req domain.RunnerWorkspaceRequest) (response domain.RunnerWorkspaceResponse) {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return domain.RunnerWorkspaceResponse{Status: 409, Error: err.Error()}
 	}
@@ -117,7 +117,7 @@ func (p *CheckpointTransfers) Handle(ctx context.Context, root string, req domai
 	return
 }
 func (p *CheckpointTransfers) handle(ctx context.Context, root string, req domain.RunnerWorkspaceRequest) (any, error) {
-	limits, err := checkpointpolicy.Load()
+	limits, err := checkpointpolicy.LoadForStore(true)
 	if err != nil {
 		return nil, err
 	}
