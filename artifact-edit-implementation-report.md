@@ -1,9 +1,9 @@
 ---
 title: LoopForge 运行产物编辑实现报告
-version: 2
+version: 3
 status: implemented
 produced_by_session: codex
-produced_at: 2026-12-29
+produced_at: 2026-12-30
 supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 ---
 
@@ -71,3 +71,7 @@ supersedes: /workspace/catclever/artifact-edit-implementation-report.md
 - 补丁链验证见本轮后续记录。
 
 未对生产 DB/platform 做任何读写、部署或重启；生产 F2 需运维构建并部署修复版本后再验证，当前不宣称在线 F2 已通过。
+
+最终 HTTP 回归（含共享 owner、本机绑定、跨实例/远程 Runner 拒绝）复跑 PASS。测试 fixture 更新绑定字段需直接更新临时 SQLite，因 `PutRun` 按产品语义保留原绑定。
+
+修复实现提交：`a8633f70`。fork origin 推送成功；最终测试/报告提交见分支 HEAD。构建补丁遵循 `loopforge-patched` README，完整 PR diff 仅适配 allModels 上下文；在临时 v0.4.6 checkout 按原顺序应用全部 pinned patches，更新 #7 后 #6/#8/2346 仍可应用。`tests/test_apply_patches.sh` PASS。下一步需由运维会话按 README 构建镜像，部署后重新跑 F2；本会话未构建发布镜像或部署。

@@ -52,7 +52,7 @@ func TestArtifactEditWorkspaceUsesWorkspaceFileOwnerResolution(t *testing.T) {
 		t.Fatal("missing owner")
 	}
 	owner.WorkspaceHost = "different-instance"
-	if err := f.s.PutRun(owner); err != nil {
+	if err := f.s.DB.Table("runs").Where("id = ?", owner.ID).Update("workspace_host", owner.WorkspaceHost).Error; err != nil {
 		t.Fatal(err)
 	}
 	rejected := cvBRequest(t, f, http.MethodPut, "/api/runs/artifact-child/artifact-edit/artifact-child-result/content", map[string]any{"base_sha256": art.SHA256, "content": "wrong host"}, true)
@@ -60,6 +60,9 @@ func TestArtifactEditWorkspaceUsesWorkspaceFileOwnerResolution(t *testing.T) {
 		t.Fatalf("foreign host status=%d", rejected.Code)
 	}
 	owner.WorkspaceHost = host
+	if err := f.s.DB.Table("runs").Where("id = ?", owner.ID).Update("workspace_host", host).Error; err != nil {
+		t.Fatal(err)
+	}
 	owner.ExecutionContext.ExecutionRunnerID = "remote-runner"
 	owner.ExecutionContext.ExecutionMode = domain.ExecutionModeRunner
 	if err := f.s.PutRun(owner); err != nil {
