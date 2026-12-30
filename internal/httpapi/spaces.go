@@ -41,6 +41,7 @@ type spaceRequirement struct {
 	Status   string    `json:"status"`
 	Priority string    `json:"priority"`
 	Updated  time.Time `json:"updatedAt"`
+	AssigneeUserID int64 `json:"assigneeUserId,omitempty"`
 }
 
 type spaceView struct {
@@ -104,7 +105,7 @@ func (h *spacesHandlers) requirementOf(space domain.RequirementSpace) *spaceRequ
 	if !ok {
 		return nil
 	}
-	return &spaceRequirement{ID: issue.ID, Number: issue.Number, Title: issue.Title, Status: issue.Status, Priority: issue.Priority, Updated: issue.UpdatedAt}
+	return &spaceRequirement{ID: issue.ID, Number: issue.Number, Title: issue.Title, Status: issue.Status, Priority: issue.Priority, Updated: issue.UpdatedAt, AssigneeUserID: issue.AssigneeUserID}
 }
 
 func (h *spacesHandlers) post(room domain.ChatRoom, msg domain.ChatMessage) (domain.ChatMessage, error) {

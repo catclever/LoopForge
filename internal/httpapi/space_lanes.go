@@ -34,6 +34,8 @@ type spaceLaneNode struct {
 	Tokens      int64     `json:"tokens,omitempty"`
 	CostUSD     float64   `json:"costUsd,omitempty"`
 	ToolCalls   int       `json:"toolCalls,omitempty"`
+	Approvers   *domain.NodeApprovers `json:"approvers,omitempty"`
+	GateResult  *domain.GateResult `json:"gateResult,omitempty"`
 	StartedAt   time.Time `json:"startedAt,omitempty"`
 	FinishedAt  time.Time `json:"finishedAt,omitempty"`
 }
@@ -160,6 +162,8 @@ func fillLane(lane *spaceLane, run domain.Run, agentName func(string) string) {
 			n.SkipReason = nr.SkipReason
 			n.Tokens, n.CostUSD, n.ToolCalls = nr.Usage.TotalTokens, nr.Usage.CostUSD, nr.ToolCalls
 			n.StartedAt, n.FinishedAt = nr.StartedAt, nr.FinishedAt
+			n.Approvers = nr.Approvers
+			n.GateResult = nr.GateResult
 			tokens += nr.Usage.TotalTokens
 			cost += nr.Usage.CostUSD
 			tools += nr.ToolCalls
