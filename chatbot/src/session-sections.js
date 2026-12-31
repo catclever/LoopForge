@@ -129,11 +129,36 @@ export function splitSidebarSections(
     );
 
   const rest = visible.filter((session) => !pinIds.has(session.id));
+  if (!options.groupRuns) return { pinnedSessions, groups: groupSessionHistory(rest, projects, { archived }) };
 
-  return {
-    pinnedSessions,
-    groups: groupSessionHistory(rest, projects, { archived }),
-  };
+  // Use the same tab/archive/membership/search filter as ordinary conversations,
+  // but retain every run in expandable history, including untouched terminal runs.
+  const all = visibleSessions(sessions, projects, { ...options, hideIdleRuns: false })
+    .filter((session) => !pinIds.has(session.id));
+  const runs = runSidebarSections(all, options);
+  const runIds = new Set([...runs.actionable, ...runs.operated, ...runs.history].map((s) => s.id));
+  return { pinnedSessions, groups: groupSessionHistory(rest.filter((s) => !runIds.has(s.id)), projects, { archived }), runs };
+}
+
+// These are server-derived attention flags. Never infer authorization from a
+// running status, message count or a client-side guess at gate decision actors.
+export function runSidebarSections(sessions, { archived = false } = {}) {
+  const rows = (sessions || []).filter((s) => s.shared && s.runId && s.runStatus);
+  const terminal = (s) => ["succeeded", "failed", "cancelled", "canceled", "done", "skipped"].includes(s.runStatus);
+  const sorted = [...rows].sort((a,b) =>
+    (Date.parse(b.runCreatedAt) || 0) - (Date.parse(a.runCreatedAt) || 0) || String(a.id).localeCompare(String(b.id)));
+  const latest = new Set();
+  const actionable = [], operated = [], history = [];
+  for (const session of sorted) {
+    if (!archived && !terminal(session) && session.runActionable) {
+      // Scope task identity by project and workflow; no task means no dedupe.
+      const key = session.runTaskId ? JSON.stringify([session.projectId || "", session.workflowId || session.sopId || "", session.runTaskId]) : null;
+      if (!key || !latest.has(key)) { actionable.push(session); if (key) latest.add(key); continue; }
+    }
+    if (!archived && !terminal(session) && session.runOperated) operated.push(session);
+    else history.push(session);
+  }
+  return { actionable, operated, history };
 }
 
 // Groups scheduled task conversations by their schedule job (taskId, or title

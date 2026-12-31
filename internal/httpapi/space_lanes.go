@@ -34,6 +34,8 @@ type spaceLaneNode struct {
 	Tokens      int64     `json:"tokens,omitempty"`
 	CostUSD     float64   `json:"costUsd,omitempty"`
 	ToolCalls   int       `json:"toolCalls,omitempty"`
+	Approvers   *domain.NodeApprovers `json:"approvers,omitempty"`
+	GateResult  *domain.GateResult `json:"gateResult,omitempty"`
 	StartedAt   time.Time `json:"startedAt,omitempty"`
 	FinishedAt  time.Time `json:"finishedAt,omitempty"`
 }
@@ -55,6 +57,7 @@ type spaceLaneWorkspace struct {
 
 type spaceLane struct {
 	RunID         string               `json:"runId,omitempty"`
+	TaskID        string               `json:"taskId,omitempty"`
 	IssueID       string               `json:"issueId,omitempty"`
 	MessageID     string               `json:"messageId"`
 	WorkflowID    string               `json:"workflowId"`
@@ -65,6 +68,7 @@ type spaceLane struct {
 	OwnerID       int64                `json:"ownerId,omitempty"`
 	OwnerName     string               `json:"ownerName,omitempty"`
 	StartedAt     time.Time            `json:"startedAt"`
+	CreatedAt     time.Time            `json:"createdAt,omitempty"`
 	UpdatedAt     time.Time            `json:"updatedAt,omitempty"`
 	Nodes         []spaceLaneNode      `json:"nodes"`
 	Edges         []spaceLaneEdge      `json:"edges"`
@@ -132,6 +136,10 @@ func (h *spacesHandlers) lanes(room domain.ChatRoom, space domain.RequirementSpa
 				lane.ThreadID = t.ID
 			}
 			if run, ok := h.repo.RunView(d.RunID); ok {
+				lane.CreatedAt = run.CreatedAt
+				for _, task := range h.repo.Tasks() {
+					if task.RunID == d.RunID { lane.TaskID = task.ID; break }
+				}
 				fillLane(&lane, run, agentName)
 				lane.Workspace = h.laneWorkspace(run)
 			}
@@ -160,6 +168,8 @@ func fillLane(lane *spaceLane, run domain.Run, agentName func(string) string) {
 			n.SkipReason = nr.SkipReason
 			n.Tokens, n.CostUSD, n.ToolCalls = nr.Usage.TotalTokens, nr.Usage.CostUSD, nr.ToolCalls
 			n.StartedAt, n.FinishedAt = nr.StartedAt, nr.FinishedAt
+			n.Approvers = nr.Approvers
+			n.GateResult = nr.GateResult
 			tokens += nr.Usage.TotalTokens
 			cost += nr.Usage.CostUSD
 			tools += nr.ToolCalls

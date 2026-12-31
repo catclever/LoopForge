@@ -202,6 +202,9 @@ html[data-theme='dark'] #workbenchHost .avatar-ai { background: linear-gradient(
 #workbenchHost .sb-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font-size: 13px; }
 #workbenchHost .sb-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
 #workbenchHost .sb-list section + section { margin-top: 10px; }
+#workbenchHost .sb-run-item { border-top: 1px solid var(--line); border-radius: 0; }
+#workbenchHost .sb-runs-toggle { margin: 6px 8px; width: calc(100% - 16px); border-top: 1px solid var(--line); border-radius: 0; }
+#workbenchHost .sb-runs-all { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 4px; }
 #workbenchHost .sb-list h6 { margin: 8px 8px 4px; font-size: 11.5px; font-weight: 550; color: var(--text-3); letter-spacing: 0.02em; }
 #workbenchHost .sb-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; text-align: left; transition: background 0.1s; }
 #workbenchHost .sb-item:hover { background: var(--hover); }

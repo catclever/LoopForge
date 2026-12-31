@@ -35,7 +35,7 @@
   const send = (method, path, body) => req(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
   const S = {
-    spaces: [], people: {}, me: 'u:0', meName: '我', projects: [], activeId: '',
+    spaces: [], people: {}, me: 'u:0', meName: '我', projects: [], activeId: '', runsExpanded: false,
     sidebar: true, panel: false, panelView: { type: 'overview' }, slide: 0,
     booting: true, error: '', toast: '', dialog: null, catalog: null,
     model: localStorage.getItem('lf.workbench.model') || '',
@@ -64,8 +64,8 @@
   function applySpace(v, raw) {
     (v.members || []).forEach(m => { S.people[pid(m.userId)] = { id: pid(m.userId), name: displayName(m.name), title: m.title || '' }; });
     const lanes = (v.lanes || []).map(l => ({
-      id: 'lane-' + (l.runId || l.messageId), runId: l.runId, name: l.workflowName, status: l.status === 'succeeded' ? 'done' : (l.status === 'failed' || l.status === 'cancelled' || l.dispatchError ? 'failed' : (l.nodes || []).some(n => n.status === 'waiting_approval') || l.status === 'waiting' ? 'waiting' : (l.status === 'pending' || l.status === 'queued' ? 'queued' : 'running')),
-      nodes: (l.nodes || []).map(n => ({ id: n.id, name: n.name, status: n.status, agent: n.agentName || n.agentId || '' })),
+      id: 'lane-' + (l.runId || l.messageId), runId: l.runId, taskId: l.taskId || '', createdAt: l.createdAt, name: l.workflowName, status: l.status === 'succeeded' ? 'done' : (l.status === 'failed' || l.status === 'cancelled' || l.dispatchError ? 'failed' : (l.nodes || []).some(n => n.status === 'waiting_approval') || l.status === 'waiting' ? 'waiting' : (l.status === 'pending' || l.status === 'queued' ? 'queued' : 'running')),
+      nodes: (l.nodes || []).map(n => ({ id: n.id, name: n.name, status: n.status, agent: n.agentName || n.agentId || '', approvers: n.approvers, gateResult: n.gateResult })),
     }));
     const messages = (raw || []).map(mapMessage);
     return {
@@ -89,6 +89,17 @@
         return items.map(i => ({ id: i.id, title: i.title, projectId: i.projectId, project: p.name, requirement: i.requirement, pinned: !!i.pinned, updatedAt: i.updatedAt, pending: i.pendingApprovals || 0, live: i.liveRuns || 0, lanes: [], artifacts: [], messages: [], members: [], loaded: false, draft: false }));
       }));
       S.spaces = lists.flat().sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      // Load lane summaries once so the sidebar can place only actionable runs
+      // alongside human conversations. The detail API applies the same room
+      // permissions as the conversation list.
+      await Promise.all(S.spaces.map(async s => {
+        const v = await req('/api/spaces/' + encodeURIComponent(s.id)).catch(() => null);
+        if (!v) return;
+        const loaded = applySpace(v, []);
+        s.lanes = loaded.lanes; s.pending = loaded.pending; s.live = loaded.live;
+        s.requirement = loaded.requirement || s.requirement;
+        s._messages = [];
+      }));
       S.booting = false;
       if (!S.spaces.length) newDraft();
       else { S.activeId = S.spaces[0].id; await openSpace(S.activeId); }
@@ -151,22 +162,42 @@
   function paintSidebar() {
     const q = S.query.trim().toLowerCase();
     const list = S.spaces.filter(s => !q || `${s.title} ${s.requirement ? s.requirement.title : ''} ${s.project}`.toLowerCase().includes(q));
+    const terminalRun = l => ['succeeded','failed','cancelled','done','closed'].includes(l?.status);
+    const actionable = (s,l) => !terminalRun(l) && (l.nodes || []).some(n => {
+      if (!['waiting_approval','pending_input','waiting'].includes(n.status)) return false;
+      const ids = n.approvers?.userIds || [];
+      return ids.some(id => String(id) === String(Number(S.me.slice(2)))) ||
+        (s.requirement?.assigneeUserId && String(s.requirement.assigneeUserId) === String(Number(S.me.slice(2))));
+    });
+    const operated = l => !terminalRun(l) && (l.nodes || []).some(n => n.gateResult && n.gateResult.decision);
+    const candidates = list.flatMap(s => (s.lanes || []).filter(l => actionable(s,l) || operated(l)).map(l => ({ s, l, at: l.createdAt || l.startedAt || l.updatedAt })));
+    candidates.sort((a,b) => String(b.at).localeCompare(String(a.at)) || String(a.l.runId).localeCompare(String(b.l.runId)));
+    const latestByTask = new Map();
+    const runRows = candidates.filter(x => {
+      if (!actionable(x.s, x.l) || !x.l.taskId) return true;
+      if (latestByTask.has(x.l.taskId)) return false;
+      latestByTask.set(x.l.taskId, x); return true;
+    });
+    runRows.sort((a,b) => String(b.at).localeCompare(String(a.at)) || String(a.l.runId).localeCompare(String(b.l.runId)));
+    const mainRunIds = new Set(runRows.map(x => x.l.runId));
     const groups = [
       ['置顶', list.filter(s => s.pinned && !closed(s.requirement?.status))],
       ['最近', list.filter(s => !s.pinned && !closed(s.requirement?.status))],
       ['需求已完成', list.filter(s => closed(s.requirement?.status))],
     ].filter(g => g[1].length);
+    const runButton = ({s,l,count=0}) => `<button type="button" class="sb-item sb-run-item${s.id === S.activeId ? ' active' : ''}" data-space="${esc(s.id)}" data-lane="${esc(l.runId || '')}"><span class="sb-glyph req tone-${l.status === 'running' ? 'live' : 'wait'}"></span><span class="sb-item-main"><span class="sb-item-title">${esc(l.name || 'LOOP 运行')}</span><span class="sb-item-meta">${esc(s.title)} · ${esc(LANE[l.status] || l.status)}${count ? ` · 另有 ${count} 个较早待确认` : ''}</span></span><span class="sb-item-side"><time>${esc(timeLabel(l.createdAt || l.startedAt || l.updatedAt))}</time></span></button>`;
+    const hiddenByTask = new Map(); candidates.forEach(x => { if (actionable(x.s,x.l) && x.l.taskId && latestByTask.get(x.l.taskId)?.l.runId !== x.l.runId) hiddenByTask.set(latestByTask.get(x.l.taskId).l.runId, (hiddenByTask.get(latestByTask.get(x.l.taskId).l.runId)||0)+1); });
     slots.sidebar.innerHTML = `
       <div class="sb-top"><span class="sb-heading">会话</span><button class="icon-btn" data-act="sidebar" title="收起侧栏" type="button">${icon('panel')}</button></div>
       <button class="new-space" data-act="new" type="button">${icon('plus')}新会话</button>
       <label class="sb-search">${icon('search')}<input data-search placeholder="搜索会话" value="${esc(S.query)}"></label>
-      <nav class="sb-list">${groups.map(([name, items]) => `<section><h6>${name}</h6>${items.map(s => {
+      <nav class="sb-list">${runRows.map(x => runButton({...x,count:hiddenByTask.get(x.l.runId)||0})).join('')}${groups.map(([name, items]) => `<section><h6>${name}</h6>${items.map(s => {
         const active = s.id === S.activeId ? ' active' : '';
         const meta = [s.requirement && ('#' + s.requirement.number + ' ' + statusLabel(s.requirement.status)), s.lanes.length ? s.lanes.length + ' 条 LOOP' : '', S.projects.length > 1 ? s.project : ''].filter(Boolean).join(' · ');
         const side = s.live ? '<span class="live" title="LOOP 执行中"></span>' : `<time>${esc(s.draft ? '' : timeLabel(s.updatedAt))}</time>`;
         return `<button type="button" class="sb-item${active}" data-space="${esc(s.id)}"><span class="sb-glyph ${s.requirement ? 'req tone-' + tone(s.requirement.status) : 'chat'}"></span><span class="sb-item-main"><span class="sb-item-title">${esc(s.title)}</span>${meta ? `<span class="sb-item-meta">${esc(meta)}</span>` : ''}</span><span class="sb-item-side">${side}</span></button>`;
-      }).join('')}</section>`).join('') || '<p class="sb-empty">没有匹配的会话</p>'}</nav>
-      <div class="sb-foot"><button class="sb-link" data-act="classic" type="button" title="之前在 AI 助手里的会话和任务对话">${icon('history')}旧版会话<small>之前的对话</small></button></div>`;
+      }).join('')}</section>`).join('') || '<p class="sb-empty">没有匹配的会话</p>'}${!S.runsExpanded && runRows.length ? `<button class="sb-link sb-runs-toggle" data-act="runs-toggle" type="button">运行记录（${runRows.length}）⌄</button>` : ''}${S.runsExpanded ? `<section class="sb-runs-all"><h6>全部运行</h6>${list.flatMap(s => (s.lanes || []).filter(l => !mainRunIds.has(l.runId)).map(l => ({s,l,at:l.updatedAt||l.startedAt}))).sort((a,b)=>String(b.at).localeCompare(String(a.at))).map(runButton).join('') || '<p class="sb-empty">暂无历史运行</p>'}</section>` : ''}</nav>
+      <div class="sb-foot"><button class="sb-link" data-act="runs-toggle" type="button">${S.runsExpanded ? '收起运行记录' : '展开全部运行'}</button></div>`;
     const input = slots.sidebar.querySelector('[data-search]');
     if (input && document.activeElement !== input) input.value = S.query;
   }
@@ -662,7 +693,8 @@
     if (slide && host.contains(slide)) { S.slide = Number(slide.dataset.slide); paintPanel(); return; }
     const t = e.target.closest('[data-act],[data-space],[data-prompt],[data-mode],[data-decide],[data-draft],[data-lane],[data-artifact],[data-issue],[data-invite],[data-open-run]');
     if (!t || !host.contains(t)) return;
-    if (t.dataset.space) { S.panelView = { type: 'overview' }; openSpace(t.dataset.space).catch(err => toast(err.message)); return; }
+    if (t.dataset.act === 'runs-toggle') { S.runsExpanded = !S.runsExpanded; paintSidebar(); return; }
+    if (t.dataset.space) { S.panelView = t.dataset.lane ? { type: 'lane', id: t.dataset.lane } : { type: 'overview' }; openSpace(t.dataset.space).catch(err => toast(err.message)); return; }
     if (t.dataset.prompt !== undefined) {
       const text = ['帮我做一个能在侧边栏打开的页面 demo', '做一页产品介绍 PPT', '跑一个 LOOP，并在旁边看进度', '先帮我把这件事理清楚'][Number(t.dataset.prompt)];
       if (!text) return;
