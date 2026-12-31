@@ -155,6 +155,23 @@ export function splitSidebarSections(
   };
 }
 
+export function runSidebarSections(sessions, { activeId = "", pinned = [], currentUserId = "", expanded = false } = {}) {
+  const rows = (sessions || []).filter((s) => s.shared && s.runId && ["running", "waiting", "failed"].includes(s.runStatus));
+  const actionable = (s) => ["running", "waiting"].includes(s.runStatus);
+  const operated = (s) => {
+    const gate = s.gateResult || s.runGateResult;
+    const decision = gate?.decision || gate?.status;
+    const actor = String(gate?.userId || gate?.actorId || gate?.operatedBy || "");
+    const approvers = Array.isArray(s.approvers) ? s.approvers.map((a) => String(a?.id ?? a?.userId ?? a)) : [];
+    return Boolean(decision && (!currentUserId || actor === String(currentUserId) || approvers.includes(String(currentUserId))));
+  };
+  const sorted = [...rows].sort((a,b) => (Date.parse(b.createdAt || b.updatedAt) || 0) - (Date.parse(a.createdAt || a.updatedAt) || 0) || String(b.id).localeCompare(String(a.id)));
+  const latest = new Map();
+  for (const s of sorted) { const task = String(s.taskId || "").trim(); if (task && actionable(s) && !operated(s) && !latest.has(task)) latest.set(task, s); }
+  const visible = sorted.filter((s) => { const task=String(s.taskId || "").trim(); return expanded || !task || !actionable(s) || operated(s) || latest.get(task) === s || s.id === activeId || pinned.includes(s.id); });
+  return { rows: visible, hidden: Math.max(0, sorted.length - visible.length), operated };
+}
+
 // Groups scheduled task conversations by their schedule job (taskId, or title
 // fallback for legacy rows) so repeated runs of one task stay tidy.
 export function groupScheduledSessionsByTask(

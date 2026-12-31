@@ -273,3 +273,15 @@ describe("sidebar 2-way split (personal / scheduled)", () => {
     expect(badges.scheduled).toEqual({ total: 2, running: 1, failed: 1, unread: 0 });
   });
 });
+
+describe("runSidebarSections", () => {
+  test("keeps newest pending by task and exposes operated and expandable history", async () => {
+    const { runSidebarSections } = await import("../src/session-sections.js");
+    const base = { shared:true, runId:"r", runStatus:"waiting", taskId:"t", createdAt:minutes(10) };
+    const old = {...base,id:"old"};
+    const latest = {...base,id:"latest",createdAt:minutes(1),runStatus:"running"};
+    const operated = {...base,id:"operated",createdAt:minutes(2),gateResult:{decision:"approve",userId:"1"}};
+    expect(runSidebarSections([old,latest,operated],{currentUserId:"1"}).rows.map(s=>s.id)).toEqual(["latest","operated"]);
+    expect(runSidebarSections([old,latest,operated],{currentUserId:"1",expanded:true}).rows.map(s=>s.id)).toEqual(["latest","operated","old"]);
+  });
+});
