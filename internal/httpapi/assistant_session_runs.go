@@ -16,9 +16,13 @@ import (
 // looked ownerless.
 type runSessionView struct {
 	assistantConversation
-	DisplayTitle   string `json:"displayTitle,omitempty"`
-	RunStatus      string `json:"runStatus,omitempty"`
-	RunStatusLabel string `json:"runStatusLabel,omitempty"`
+	DisplayTitle   string    `json:"displayTitle,omitempty"`
+	RunStatus      string    `json:"runStatus,omitempty"`
+	RunStatusLabel string    `json:"runStatusLabel,omitempty"`
+	RunCreatedAt   time.Time `json:"runCreatedAt,omitempty"`
+	RunTaskID      string    `json:"runTaskId,omitempty"`
+	RunActionable  bool      `json:"runActionable"`
+	RunOperated    bool      `json:"runOperated"`
 	// SOPName is kept out of the title and shown on hover instead.
 	SOPName string `json:"sopName,omitempty"`
 	// MessageCount is omitted when it could not be read, so a failed count
@@ -41,7 +45,7 @@ func rootRunConversation(item domain.AssistantSession) bool {
 
 // decorateRunSessions decorates the whole history list from three batched
 // reads, so the endpoint's database work stays flat as the list grows.
-func decorateRunSessions(st *repo.Store, items []assistantConversation) []runSessionView {
+func decorateRunSessions(st *repo.Store, items []assistantConversation, viewers ...runSidebarViewer) []runSessionView {
 	views := make([]runSessionView, 0, len(items))
 	runIDs, sessionIDs := []string{}, []string{}
 	for _, item := range items {
@@ -52,6 +56,11 @@ func decorateRunSessions(st *repo.Store, items []assistantConversation) []runSes
 		sessionIDs = append(sessionIDs, item.ID)
 	}
 	metas := st.SidebarRunMetas(runIDs)
+	tasks := st.SidebarRunTaskIDs(runIDs)
+	projectIDs := []string{}
+	for _, meta := range metas {
+		projectIDs = append(projectIDs, meta.ProjectID)
+	}
 	counts := st.AssistantSessionMessageCounts(sessionIDs)
 	issueIDs := make([]string, 0, len(metas))
 	for _, meta := range metas {
@@ -60,11 +69,19 @@ func decorateRunSessions(st *repo.Store, items []assistantConversation) []runSes
 		}
 	}
 	issues := st.IssueSidebarIdentities(issueIDs)
+	for _, issue := range issues {
+		projectIDs = append(projectIDs, issue.ProjectID)
+	}
+	projects, _ := st.ProjectMemberships(projectIDs)
 	for _, item := range items {
 		view := runSessionView{assistantConversation: item}
 		if meta, ok := metas[item.RunID]; ok && rootRunConversation(item) {
 			count, counted := counts[item.ID]
+			if meta.RunTaskID == "" {
+				meta.RunTaskID = tasks[item.RunID]
+			}
 			applyRunSessionMeta(&view, meta, issues[meta.IssueID], count, counted)
+			applyRunSidebarPermission(&view, meta, issues[meta.IssueID], projects, viewers)
 		}
 		views = append(views, view)
 	}
@@ -118,30 +135,50 @@ func disambiguateRunTitles(views []runSessionView, metas map[string]repo.Sidebar
 
 // decorateRunSessionView decorates a single conversation opened by its URL, so
 // the header shows the same name as the history row.
-func decorateRunSessionView(st *repo.Store, item assistantConversation) runSessionView {
-	view := runSessionView{assistantConversation: item}
-	if !rootRunConversation(item) {
-		return view
+func decorateRunSessionView(st *repo.Store, item assistantConversation, viewers ...runSidebarViewer) runSessionView {
+	return decorateRunSessions(st, []assistantConversation{item}, viewers...)[0]
+}
+
+type runSidebarViewer struct {
+	UserID        int64
+	PlatformAdmin bool
+}
+
+// Priority is a personal attention signal, not an authorization grant. Keep
+// designated roles consistent with NodeApprovers.Allows and require project write
+// membership even for an issue's assignee. The mutation endpoints retain their guards.
+func applyRunSidebarPermission(view *runSessionView, meta repo.SidebarRunMeta, issue repo.SidebarIssue, projects map[string]domain.Project, viewers []runSidebarViewer) {
+	if len(viewers) == 0 || !sopRun(meta) || len(meta.PendingApprovers) == 0 {
+		return
 	}
-	metas := st.SidebarRunMetas([]string{item.RunID})
-	counts := st.AssistantSessionMessageCounts([]string{item.ID})
-	meta, ok := metas[item.RunID]
-	if !ok {
-		return view
+	viewer := viewers[0]
+	if viewer.UserID <= 0 {
+		return
 	}
-	issue := repo.SidebarIssue{}
-	if id := strings.TrimSpace(meta.IssueID); id != "" {
-		issue = st.IssueSidebarIdentities([]string{id})[id]
+	projectID := meta.ProjectID
+	if issue.ProjectID != "" {
+		projectID = issue.ProjectID
 	}
-	count, counted := counts[item.ID]
-	applyRunSessionMeta(&view, meta, issue, count, counted)
-	return view
+	project, found := projects[projectID]
+	writer := viewer.PlatformAdmin || !found || (project.OwnerID == 0 && len(project.Members) == 0) || project.HasWritableMember(viewer.UserID)
+	if !writer {
+		return
+	}
+	for _, approvers := range meta.PendingApprovers {
+		if approvers.Allows(viewer.UserID, project, meta.ResponsibleUserID) || issue.AssigneeUserID == viewer.UserID || meta.ResponsibleUserID == viewer.UserID {
+			view.RunActionable = true
+			return
+		}
+	}
 }
 
 func applyRunSessionMeta(view *runSessionView, meta repo.SidebarRunMeta, issue repo.SidebarIssue, messageCount int, counted bool) {
 	// A retired 自由协作 run or a chat workspace is a conversation, not a LOOP:
 	// it has no nodes and stays "waiting" for good, so neither a 待处理 chip
 	// nor a LOOP name would mean anything. Only its task names the row.
+	view.RunCreatedAt = meta.CreatedAt
+	view.RunTaskID = meta.RunTaskID
+	view.RunOperated = meta.Operated
 	if sopRun(meta) {
 		view.RunStatus = meta.Status
 		view.RunStatusLabel = runSessionStatusLabel(meta.Status)

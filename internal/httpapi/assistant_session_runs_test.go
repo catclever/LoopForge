@@ -265,3 +265,102 @@ func TestRunSessionMessageCountOmittedWhenUnread(t *testing.T) {
 		t.Fatalf("empty run count missing: %s", raw)
 	}
 }
+
+// Exercise the real list and detail response; scheduled task identity must never
+// be overwritten by the LOOP task mapping, and gate reasons stay private.
+func TestAssistantRunSidebarProjection(t *testing.T) {
+	h, owner, viewer, prefix := sessionListFixture(t)
+	putSessionListProject(t, h, domain.Project{ID: prefix, OwnerID: owner.ID, Members: []domain.ProjectMember{{UserID: viewer.ID, Role: "member"}}})
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	issue := domain.Issue{ID: prefix + "issue", ProjectID: prefix, AssigneeUserID: viewer.ID}
+	if err := h.repo.PutIssue(issue); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.repo.DB.Exec("DELETE FROM issues WHERE id=?", issue.ID) })
+	for _, tc := range []struct {
+		name, status, nodeStatus             string
+		designated, assignee, operated, want bool
+	}{
+		{"approver", "running", "waiting_approval", true, false, false, true},
+		{"other", "waiting", "waiting_approval", false, false, false, false},
+		{"assignee", "waiting", "pending_input", false, true, false, true},
+		{"running", "running", "running", true, false, false, false},
+		{"operated", "running", "succeeded", false, false, true, false},
+		{"terminal", "succeeded", "waiting_approval", true, true, true, false},
+		{"waiting", "waiting", "waiting", true, false, false, true},
+	} {
+		runID := prefix + tc.name
+		approver := owner.ID
+		if tc.designated {
+			approver = viewer.ID
+		}
+		ctx := domain.TelemetryContext{ProjectID: prefix}
+		if tc.assignee {
+			ctx.IssueID = issue.ID
+		}
+		node := &domain.NodeRun{NodeID: "gate", Status: tc.nodeStatus}
+		if tc.operated {
+			node.GateResult = &domain.GateResult{Decision: "pass", Reason: "private-gate-reason"}
+		}
+		putSessionListRun(t, h, domain.Run{ID: runID, Status: tc.status, WorkflowID: "wf", CreatedAt: started, ExecutionContext: ctx,
+			WorkflowSnapshot: domain.WorkflowDefinition{ID: "wf", Nodes: []domain.WorkflowNode{{ID: "gate", Type: "approval", Approvers: &domain.NodeApprovers{UserIDs: []int64{approver}}}}}, Nodes: map[string]*domain.NodeRun{"gate": node}})
+		task := domain.Task{ID: runID + "-task", RunID: runID, CreatedAt: started}
+		if err := h.repo.PutTask(task); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.repo.DB.Exec("DELETE FROM tasks WHERE id=?", task.ID) })
+		session := domain.AssistantSession{ID: repo.RunAssistantSessionID(runID), RunID: runID, ProjectID: prefix, Shared: true, TaskID: "schedule-job", UserID: owner.ID}
+		putSessionListConversation(t, h, owner.ID, session)
+		// Both paths use the same projection and current viewer identity.
+		c, rec := workbenchContext(viewer, "GET", "/api/assistant/sessions", bytes.NewBuffer(nil))
+		h.listSessions(c)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", tc.name, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), "private-gate-reason") {
+			t.Fatal("gate reason leaked")
+		}
+		var list []runSessionView
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, got := range list {
+			if got.ID != session.ID {
+				continue
+			}
+			found = true
+			if got.RunActionable != tc.want || got.RunOperated != (tc.operated && tc.status != "succeeded") || got.RunTaskID != task.ID || got.TaskID != "schedule-job" || !got.RunCreatedAt.Equal(started) {
+				t.Fatalf("%s projection: %+v", tc.name, got)
+			}
+			single := decorateRunSessionView(h.repo, session, runSidebarViewer{UserID: viewer.ID})
+			if single.RunActionable != got.RunActionable || single.RunOperated != got.RunOperated || single.RunTaskID != got.RunTaskID {
+				t.Fatal("list/detail mismatch")
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s in %s", session.ID, rec.Body)
+		}
+	}
+}
+
+func TestRunSidebarPermissionRolesAndReadOnly(t *testing.T) {
+	project := domain.Project{ID: "p", OwnerID: 1, Members: []domain.ProjectMember{{UserID: 2, Role: "member"}, {UserID: 3, Role: "viewer"}}}
+	for _, tc := range []struct {
+		id                    int64
+		approvers             *domain.NodeApprovers
+		responsible, assignee int64
+		want                  bool
+	}{
+		{1, &domain.NodeApprovers{Roles: []string{"owner"}}, 0, 0, true},
+		{2, &domain.NodeApprovers{Roles: []string{"responsible"}}, 2, 0, true},
+		{2, &domain.NodeApprovers{UserIDs: []int64{1}}, 0, 0, false},
+		{3, &domain.NodeApprovers{UserIDs: []int64{3}}, 0, 3, false},
+	} {
+		v := runSessionView{}
+		applyRunSidebarPermission(&v, repo.SidebarRunMeta{ProjectID: "p", ResponsibleUserID: tc.responsible, PendingApprovers: []*domain.NodeApprovers{tc.approvers}}, repo.SidebarIssue{AssigneeUserID: tc.assignee}, map[string]domain.Project{"p": project}, []runSidebarViewer{{UserID: tc.id}})
+		if v.RunActionable != tc.want {
+			t.Fatalf("user %d actionable %v want %v", tc.id, v.RunActionable, tc.want)
+		}
+	}
+}

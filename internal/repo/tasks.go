@@ -88,3 +88,20 @@ func (r *TasksRepo) IssueHasTasks(issueID string) (bool, error) {
 	}
 	return n > 0, nil
 }
+
+// SidebarRunTaskIDs maps LOOP runs to their platform task without loading payloads.
+func (r *TasksRepo) SidebarRunTaskIDs(ids []string) map[string]string {
+	out := map[string]string{}
+	for start := 0; start < len(ids); start += 500 {
+		var rows []struct{ ID, RunID string }
+		if err := r.DB.Table("tasks").Select("id, run_id").Where("run_id IN ?", ids[start:min(start+500, len(ids))]).Order("created_at DESC, id ASC").Scan(&rows).Error; err != nil {
+			return out
+		}
+		for _, row := range rows {
+			if out[row.RunID] == "" {
+				out[row.RunID] = row.ID
+			}
+		}
+	}
+	return out
+}

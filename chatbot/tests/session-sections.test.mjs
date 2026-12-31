@@ -151,13 +151,6 @@ describe("splitSidebarSections with LOOP run conversations", () => {
     expect(ids(split([run("quiet")]))).toEqual(["quiet"]);
   });
 
-  test("keeps only the newest pending run for a task and preserves operated history", () => {
-    const older = run("older", { taskId: "task-1", runStatus: "waiting", updatedAt: minutes(20) });
-    const newest = run("newest", { taskId: "task-1", runStatus: "running", updatedAt: minutes(2) });
-    const operated = run("operated", { taskId: "task-1", runStatus: "waiting", updatedAt: minutes(1), messageCount: 1 });
-    expect(ids(split([older, newest, operated], { hideIdleRuns: true }))).toEqual(["newest", "operated"]);
-  });
-
   test("a search still finds a hidden run, by its title or its LOOP", () => {
     const hidden = run("r1", {
       title: "通用后端交付 LOOP（LoopForge）",
@@ -271,17 +264,5 @@ describe("sidebar 2-way split (personal / scheduled)", () => {
 
     expect(badges.personal.unread).toBe(1);
     expect(badges.scheduled).toEqual({ total: 2, running: 1, failed: 1, unread: 0 });
-  });
-});
-
-describe("runSidebarSections", () => {
-  test("keeps newest pending by task and exposes operated and expandable history", async () => {
-    const { runSidebarSections } = await import("../src/session-sections.js");
-    const base = { shared:true, runId:"r", runStatus:"waiting", taskId:"t", createdAt:minutes(10) };
-    const old = {...base,id:"old"};
-    const latest = {...base,id:"latest",createdAt:minutes(1),runStatus:"running"};
-    const operated = {...base,id:"operated",createdAt:minutes(2),gateResult:{decision:"approve",userId:"1"}};
-    expect(runSidebarSections([old,latest,operated],{currentUserId:"1"}).rows.map(s=>s.id)).toEqual(["latest","operated"]);
-    expect(runSidebarSections([old,latest,operated],{currentUserId:"1",expanded:true}).rows.map(s=>s.id)).toEqual(["latest","operated","old"]);
   });
 });

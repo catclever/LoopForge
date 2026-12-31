@@ -1,3 +1,4 @@
+import { RunHistory } from "./RunHistory.jsx";
 import React, {
   useCallback,
   useEffect,
@@ -79,7 +80,6 @@ import { SidebarSection } from "./SidebarPreview";
 import SlidingTabs from "./SlidingTabs";
 import {
   splitSidebarSections,
-  runSidebarSections,
   groupScheduledSessionsByTask,
   summarizeSidebarTabBadges,
   PROJECT_PREVIEW_LIMIT,
@@ -496,7 +496,6 @@ export default function App() {
     [collapsedProjects, setCollapsedProjects] = useState({}),
     [expandedProjects, setExpandedProjects] = useState({}),
     [pinnedOpen, setPinnedOpen] = useState(true),
-    [runHistoryOpen, setRunHistoryOpen] = useState(false),
     [pins, setPins] = useState({}),
     [text, setText] = useState(""),
     [attachments, setAttachments] = useState([]),
@@ -1409,9 +1408,10 @@ export default function App() {
     pinned,
     activeId: chat.activeId,
     hideIdleRuns: true,
+    groupRuns: sidebarTab !== "scheduled",
     bucket: sidebarTab === "scheduled" ? "scheduled" : "personal",
   });
-  const runSidebar = runSidebarSections(chat.sessions, { activeId: chat.activeId, pinned, currentUserId: chat.user?.id, expanded: runHistoryOpen });
+
   const scheduledTaskGroups = useMemo(
     () =>
       sidebarTab === "scheduled" && scheduledGroupMode === "task"
@@ -2256,12 +2256,8 @@ export default function App() {
                   )
                 ) : (
                   <>
-                    {runSidebar.rows.length ? (
-                  <SidebarSection title="运行记录" icon="runs" count={runSidebar.rows.length} expanded={true} onToggle={() => {}}>
-                    {runSidebar.rows.map((session) => renderSession(session, { projectName: sessionProjectName(session.projectId, chat.projects) }))}
-                    {runSidebar.hidden > 0 ? <button type="button" className="sidebar-more" onClick={() => setRunHistoryOpen((open) => !open)}>{runHistoryOpen ? "收起运行历史" : `展开较早运行（${runSidebar.hidden}）`}</button> : null}
-                  </SidebarSection>
-                ) : null}
+                    <RunHistory sections={sidebarSections.runs} activeId={chat.activeId} archived={archived}
+                  renderSession={(session) => renderSession(session, { projectName: sessionProjectName(session.projectId, chat.projects) })} />
                 {sidebarSections.groups.length ? (
                       sidebarSections.groups.map((group) => {
                         const stored = collapsedProjects[`sched:${group.projectId}`];
@@ -2319,12 +2315,8 @@ export default function App() {
                     )}
                   </SidebarSection>
                 ) : null}
-                {runSidebar.rows.length ? (
-                  <SidebarSection title="运行记录" icon="runs" count={runSidebar.rows.length} expanded={true} onToggle={() => {}}>
-                    {runSidebar.rows.map((session) => renderSession(session, { projectName: sessionProjectName(session.projectId, chat.projects) }))}
-                    {runSidebar.hidden > 0 ? <button type="button" className="sidebar-more" onClick={() => setRunHistoryOpen((open) => !open)}>{runHistoryOpen ? "收起运行历史" : `展开较早运行（${runSidebar.hidden}）`}</button> : null}
-                  </SidebarSection>
-                ) : null}
+                <RunHistory sections={sidebarSections.runs} activeId={chat.activeId} archived={archived}
+                  renderSession={(session) => renderSession(session, { projectName: sessionProjectName(session.projectId, chat.projects) })} />
                 {sidebarSections.groups.length ? (
                   <>
                     {sidebarSections.groups.map((group) => {
@@ -2392,6 +2384,7 @@ export default function App() {
                   </>
                 ) : null}
                 {!sidebarSections.pinnedSessions.length &&
+                  !sidebarSections.runs?.actionable.length && !sidebarSections.runs?.operated.length && !sidebarSections.runs?.history.length &&
                 !sidebarSections.groups.length ? (
                   <div className="empty-session-list">
                     <p className="end-label">

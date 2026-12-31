@@ -129,47 +129,36 @@ export function splitSidebarSections(
     );
 
   const rest = visible.filter((session) => !pinIds.has(session.id));
-  // A scheduled task can create several pending run conversations. Keep the
-  // newest actionable row in the history while retaining operated/failed and
-  // explicitly discussed conversations so navigation remains possible.
-  const latestPending = new Map();
-  for (const session of rest) {
-    const taskId = String(session?.taskId || "").trim();
-    const pending = taskId && session?.shared && session?.runId &&
-      ["running", "waiting"].includes(session.runStatus) && !session.messageCount;
-    if (!pending) continue;
-    const previous = latestPending.get(taskId);
-    const stamp = Date.parse(session.updatedAt) || 0;
-    if (!previous || stamp > (Date.parse(previous.updatedAt) || 0)) latestPending.set(taskId, session);
-  }
-  const deduped = rest.filter((session) => {
-    const taskId = String(session?.taskId || "").trim();
-    const pending = taskId && session?.shared && session?.runId &&
-      ["running", "waiting"].includes(session.runStatus) && !session.messageCount;
-    return !pending || latestPending.get(taskId) === session;
-  });
+  if (!options.groupRuns) return { pinnedSessions, groups: groupSessionHistory(rest, projects, { archived }) };
 
-  return {
-    pinnedSessions,
-    groups: groupSessionHistory(deduped, projects, { archived }),
-  };
+  // Use the same tab/archive/membership/search filter as ordinary conversations,
+  // but retain every run in expandable history, including untouched terminal runs.
+  const all = visibleSessions(sessions, projects, { ...options, hideIdleRuns: false })
+    .filter((session) => !pinIds.has(session.id));
+  const runs = runSidebarSections(all, options);
+  const runIds = new Set([...runs.actionable, ...runs.operated, ...runs.history].map((s) => s.id));
+  return { pinnedSessions, groups: groupSessionHistory(rest.filter((s) => !runIds.has(s.id)), projects, { archived }), runs };
 }
 
-export function runSidebarSections(sessions, { activeId = "", pinned = [], currentUserId = "", expanded = false } = {}) {
-  const rows = (sessions || []).filter((s) => s.shared && s.runId && ["running", "waiting", "failed"].includes(s.runStatus));
-  const actionable = (s) => ["running", "waiting"].includes(s.runStatus);
-  const operated = (s) => {
-    const gate = s.gateResult || s.runGateResult;
-    const decision = gate?.decision || gate?.status;
-    const actor = String(gate?.userId || gate?.actorId || gate?.operatedBy || "");
-    const approvers = Array.isArray(s.approvers) ? s.approvers.map((a) => String(a?.id ?? a?.userId ?? a)) : [];
-    return Boolean(decision && (!currentUserId || actor === String(currentUserId) || approvers.includes(String(currentUserId))));
-  };
-  const sorted = [...rows].sort((a,b) => (Date.parse(b.createdAt || b.updatedAt) || 0) - (Date.parse(a.createdAt || a.updatedAt) || 0) || String(b.id).localeCompare(String(a.id)));
-  const latest = new Map();
-  for (const s of sorted) { const task = String(s.taskId || "").trim(); if (task && actionable(s) && !operated(s) && !latest.has(task)) latest.set(task, s); }
-  const visible = sorted.filter((s) => { const task=String(s.taskId || "").trim(); return expanded || !task || !actionable(s) || operated(s) || latest.get(task) === s || s.id === activeId || pinned.includes(s.id); });
-  return { rows: visible, hidden: Math.max(0, sorted.length - visible.length), operated };
+// These are server-derived attention flags. Never infer authorization from a
+// running status, message count or a client-side guess at gate decision actors.
+export function runSidebarSections(sessions, { archived = false } = {}) {
+  const rows = (sessions || []).filter((s) => s.shared && s.runId && s.runStatus);
+  const terminal = (s) => ["succeeded", "failed", "cancelled", "canceled", "done", "skipped"].includes(s.runStatus);
+  const sorted = [...rows].sort((a,b) =>
+    (Date.parse(b.runCreatedAt) || 0) - (Date.parse(a.runCreatedAt) || 0) || String(a.id).localeCompare(String(b.id)));
+  const latest = new Set();
+  const actionable = [], operated = [], history = [];
+  for (const session of sorted) {
+    if (!archived && !terminal(session) && session.runActionable) {
+      // Scope task identity by project and workflow; no task means no dedupe.
+      const key = session.runTaskId ? JSON.stringify([session.projectId || "", session.workflowId || session.sopId || "", session.runTaskId]) : null;
+      if (!key || !latest.has(key)) { actionable.push(session); if (key) latest.add(key); continue; }
+    }
+    if (!archived && !terminal(session) && session.runOperated) operated.push(session);
+    else history.push(session);
+  }
+  return { actionable, operated, history };
 }
 
 // Groups scheduled task conversations by their schedule job (taskId, or title

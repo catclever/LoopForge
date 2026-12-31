@@ -344,7 +344,10 @@ func TestAssistantSessionListQueryCountIsBounded(t *testing.T) {
 			t.Fatalf("list failed or transferred history: %d", rec.Code)
 		}
 		for _, sql := range recorder.queries {
-			for _, table := range []string{"run_nodes", "run_events", "run_artifacts", "run_logs", "run_telemetry"} {
+			if strings.Contains(sql, "run_nodes") && (strings.Contains(sql, "SELECT *") || strings.Contains(sql, "status,payload") || !strings.Contains(sql, "gateResult.decision")) {
+				t.Fatalf("unbounded node payload: %s", sql)
+			}
+			for _, table := range []string{"run_events", "run_artifacts", "run_logs", "run_telemetry"} {
 				if strings.Contains(sql, table) {
 					t.Fatalf("session listing loaded %s", table)
 				}
@@ -355,7 +358,7 @@ func TestAssistantSessionListQueryCountIsBounded(t *testing.T) {
 	}
 	// Run decoration adds three fixed reads (message counts, run headers and
 	// requirement identities); the count must still not grow with the list.
-	if counts[0] != counts[1] || counts[1] > 10 {
+	if counts[0] != counts[1] || counts[1] > 15 {
 		t.Fatalf("session count increased database work: %v", counts)
 	}
 }

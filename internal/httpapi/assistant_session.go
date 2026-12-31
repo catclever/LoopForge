@@ -152,7 +152,7 @@ func (h *assistantHandlers) listSessions(c *gin.Context) {
 	for i := range out {
 		out[i] = sanitizeAssistantSessionForViewer(out[i], current.ID)
 	}
-	c.JSON(200, decorateRunSessions(h.repo, out))
+	c.JSON(200, decorateRunSessions(h.repo, out, runSidebarViewer{UserID: current.ID, PlatformAdmin: h.isPlatformAdmin(c.Request)}))
 }
 
 // visibleAssistantConversations deduplicates candidates by ID (keeping the
@@ -355,7 +355,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 				c.JSON(404, gin.H{"error": "对话不存在"})
 				return
 			}
-			header := decorateRunSessionView(h.repo, session)
+			header := decorateRunSessionView(h.repo, session, runSidebarViewer{UserID: current.ID, PlatformAdmin: h.isPlatformAdmin(c.Request)})
 			c.JSON(200, gin.H{"id": header.ID, "title": header.Title, "displayTitle": header.DisplayTitle, "titleEdited": header.TitleEdited, "titleGenerated": header.TitleGenerated})
 			return
 		}
@@ -409,7 +409,7 @@ func (h *assistantHandlers) session(c *gin.Context) {
 				item.IssueID = run.ExecutionContext.IssueID
 			}
 		}
-		view := decorateRunSessionView(h.repo, item)
+		view := decorateRunSessionView(h.repo, item, runSidebarViewer{UserID: current.ID, PlatformAdmin: h.isPlatformAdmin(c.Request)})
 		view.MessagesPartial = partial
 		view.MessagesOffset = offset
 		if item.IssueID != "" && item.RunID == "" && !item.Shared {
