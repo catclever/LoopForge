@@ -151,6 +151,13 @@ describe("splitSidebarSections with LOOP run conversations", () => {
     expect(ids(split([run("quiet")]))).toEqual(["quiet"]);
   });
 
+  test("keeps only the newest pending run for a task and preserves operated history", () => {
+    const older = run("older", { taskId: "task-1", runStatus: "waiting", updatedAt: minutes(20) });
+    const newest = run("newest", { taskId: "task-1", runStatus: "running", updatedAt: minutes(2) });
+    const operated = run("operated", { taskId: "task-1", runStatus: "waiting", updatedAt: minutes(1), messageCount: 1 });
+    expect(ids(split([older, newest, operated], { hideIdleRuns: true }))).toEqual(["newest", "operated"]);
+  });
+
   test("a search still finds a hidden run, by its title or its LOOP", () => {
     const hidden = run("r1", {
       title: "通用后端交付 LOOP（LoopForge）",

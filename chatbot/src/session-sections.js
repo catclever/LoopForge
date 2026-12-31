@@ -129,10 +129,29 @@ export function splitSidebarSections(
     );
 
   const rest = visible.filter((session) => !pinIds.has(session.id));
+  // A scheduled task can create several pending run conversations. Keep the
+  // newest actionable row in the history while retaining operated/failed and
+  // explicitly discussed conversations so navigation remains possible.
+  const latestPending = new Map();
+  for (const session of rest) {
+    const taskId = String(session?.taskId || "").trim();
+    const pending = taskId && session?.shared && session?.runId &&
+      ["running", "waiting"].includes(session.runStatus) && !session.messageCount;
+    if (!pending) continue;
+    const previous = latestPending.get(taskId);
+    const stamp = Date.parse(session.updatedAt) || 0;
+    if (!previous || stamp > (Date.parse(previous.updatedAt) || 0)) latestPending.set(taskId, session);
+  }
+  const deduped = rest.filter((session) => {
+    const taskId = String(session?.taskId || "").trim();
+    const pending = taskId && session?.shared && session?.runId &&
+      ["running", "waiting"].includes(session.runStatus) && !session.messageCount;
+    return !pending || latestPending.get(taskId) === session;
+  });
 
   return {
     pinnedSessions,
-    groups: groupSessionHistory(rest, projects, { archived }),
+    groups: groupSessionHistory(deduped, projects, { archived }),
   };
 }
 
